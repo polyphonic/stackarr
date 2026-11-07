@@ -12,7 +12,7 @@ const control = require('../../../stackarr/scripts/storage-control.cjs');
 const { internalPaths } = require('../../../stackarr/scripts/storage-monitor-install.cjs');
 const compose = fileURLToPath(new URL('../../../stackarr/docker-compose.yml', import.meta.url));
 
-test('real Compose merge forbids bind-path creation and daemon restart for every service', (t) => {
+test('real Compose merge forbids bind-path creation and restores intended restart policy', (t) => {
   try {
     execFileSync('docker', ['compose', 'version'], { stdio: 'pipe' });
   } catch {
@@ -60,7 +60,7 @@ test('real Compose merge forbids bind-path creation and daemon restart for every
     const merged = read(['-f', override]);
     assert.deepEqual(Object.keys(merged.services), Object.keys(base.services));
     for (const [name, service] of Object.entries(merged.services) as [string, any][]) {
-      assert.equal(service.restart, 'no', name);
+      assert.equal(service.restart, ['image-cleanup', 'app-updater'].includes(name) ? 'no' : 'unless-stopped', name);
       for (const mount of service.volumes || [])
         if (mount.type === 'bind') assert.equal(mount.bind.create_host_path, false, `${name}: ${mount.target}`);
       for (const original of base.services[name].volumes || []) {

@@ -205,6 +205,67 @@ test('dangling migration journal symlink blocks host checks', () => {
   }
 });
 
+test('host-check diagnostics classify failures without leaking paths or stderr', () => {
+  assert.equal(
+    control.hostFailureReason(new Error('Storage migration is unfinished; recover it before starting services')),
+    'migration-invalid-or-unfinished'
+  );
+  assert.equal(
+    control.hostFailureReason(new Error('storage root volume identity changed or mount unavailable')),
+    'volume-identity-or-mount'
+  );
+  assert.equal(
+    control.hostFailureReason(Object.assign(new Error('private /Volumes/path'), { code: 'ETIMEDOUT' })),
+    'io-etimedout'
+  );
+  assert.equal(control.hostFailureReason(new Error('private /Volumes/path token=secret')), 'unclassified');
+  assert.equal(
+    control.hostFailureReason(
+      Object.assign(new Error('storage root volume identity changed or mount unavailable; token=secret'), {
+        storageRootIndex: 2
+      })
+    ),
+    'volume-identity-or-mount root-index=2'
+  );
+  assert.equal(
+    control.hostFailureReason(Object.assign(new Error('secret'), { storageRootIndex: '/Volumes/private' })),
+    'unclassified'
+  );
+});
+
+test('policy check identifies failing enrolled root by ordinal without changing its rejection', () => {
+  const { dir, file } = fixture();
+  try {
+    const policy = require('../../../stackarr/scripts/storage-policy.cjs');
+    const mount = realpathSync(dir);
+    const root = path.join(mount, 'root');
+    mkdirSync(root);
+    const record = policy.captureRoot(root, {
+      probe: () => ({ mountPoint: mount, uuid: 'pinned', filesystem: 'apfs', readOnly: false })
+    });
+    writeFileSync(file, JSON.stringify({ version: 1, project: 'fixture', roots: [record, record] }));
+    let checks = 0;
+    assert.throws(
+      () =>
+        policy.checkPolicy(file, {
+          probe: () => ({
+            mountPoint: mount,
+            uuid: ++checks === 1 ? 'pinned' : 'wrong',
+            filesystem: 'apfs',
+            readOnly: false
+          })
+        }),
+      (error: Error & { storageRootIndex?: number }) => {
+        assert.equal(error.storageRootIndex, 1);
+        assert.equal(control.hostFailureReason(error), 'volume-identity-or-mount root-index=1');
+        return true;
+      }
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('disconnect containment is project-scoped and disables restarts before stopping', () => {
   const { dir, file } = fixture();
   const calls: string[][] = [];
@@ -225,17 +286,127 @@ test('disconnect containment is project-scoped and disables restarts before stop
   }
 });
 
-test('guarded Compose disables daemon restarts and carries proof policy into controller and worker', () => {
+test('guarded Compose retains normal restart policy and carries proof policy into controller and worker', () => {
   const { dir, file } = fixture();
   try {
     const config = control.composeOverride(file, path.join(root, 'stackarr/docker-compose.yml'));
     assert.ok(Object.keys(config.services).length > 20);
-    for (const service of Object.values(config.services) as { restart: string }[]) assert.equal(service.restart, 'no');
+    for (const [name, service] of Object.entries(config.services) as [string, { restart: string }][])
+      assert.equal(service.restart, ['image-cleanup', 'app-updater'].includes(name) ? 'no' : 'unless-stopped');
     for (const name of ['stackarr', 'app-updater']) {
       assert.equal(config.services[name].environment.STACKARR_STORAGE_POLICY, file);
       assert.equal(config.services[name].volumes[0].read_only, true);
       assert.equal(config.services[name].volumes[0].bind.create_host_path, false);
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('transient probe recovers without stopping; persistent failure stops once and recovery rearms', () => {
+  let time = 0;
+  let unavailable = true;
+  let stops = 0;
+  const messages: string[] = [];
+  const tick = control.createWatchGuard('fixture', {
+    check: () => {
+      if (unavailable) throw new Error('df did not return a mounted filesystem');
+    },
+    stop: () => {
+      stops++;
+      return 18;
+    },
+    now: () => time,
+    log: (text: string) => messages.push(text),
+    graceMs: 30000
+  });
+  assert.equal(tick(), 'grace');
+  time = 29000;
+  assert.equal(tick(), 'grace');
+  unavailable = false;
+  assert.equal(tick(), 'ready');
+  assert.equal(stops, 0);
+  unavailable = true;
+  assert.equal(tick(), 'grace');
+  time = 59000;
+  assert.equal(tick(), 'stopped');
+  assert.equal(tick(), 'stopped');
+  assert.equal(stops, 1);
+  assert.match(messages.at(-1)!, /unavailable for 30000ms: stopped 18.*df-mount/);
+  unavailable = false;
+  assert.equal(tick(), 'ready');
+  unavailable = true;
+  assert.equal(tick(), 'grace');
+  time = 89000;
+  assert.equal(tick(), 'stopped');
+  assert.equal(stops, 2);
+});
+
+test('monitor restart grants a fresh bounded transient window without starting stopped services', () => {
+  let time = 0;
+  let stops = 0;
+  const options = {
+    check: () => {
+      throw new Error('df did not return a mounted filesystem');
+    },
+    stop: () => {
+      stops++;
+      return 18;
+    },
+    now: () => time,
+    log: () => {},
+    graceMs: 30000
+  };
+  const first = control.createWatchGuard('fixture', options);
+  assert.equal(first(), 'grace');
+  time = 31000;
+  assert.equal(first(), 'stopped');
+  const restarted = control.createWatchGuard('fixture', options);
+  assert.equal(restarted(), 'grace');
+  time = 61000;
+  assert.equal(restarted(), 'stopped');
+  assert.equal(stops, 2);
+});
+
+test('wrong pinned identity and confirmed unsafe state stop without grace', () => {
+  let stops = 0;
+  for (const error of [
+    Object.assign(new Error('storage root volume identity changed or mount unavailable'), {
+      storageFailureKind: 'unsafe'
+    }),
+    new Error('volume is read-only'),
+    new Error('Storage migration is unfinished')
+  ]) {
+    const tick = control.createWatchGuard('fixture', {
+      check: () => {
+        throw error;
+      },
+      stop: () => {
+        stops++;
+        return 18;
+      },
+      now: () => 0,
+      log: () => {}
+    });
+    assert.equal(tick(), 'stopped');
+  }
+  assert.equal(stops, 3);
+});
+
+test('recovery Compose policy replaces containment restart=no without changing maintenance policy', () => {
+  const { dir, file } = fixture();
+  try {
+    const calls: string[][] = [];
+    control.stopProject(file, (args: string[]) => {
+      calls.push(args);
+      return args[0] === 'ps' ? 'fixture-controller\n' : '';
+    });
+    assert.deepEqual(calls[1], ['update', '--restart=no', 'fixture-controller']);
+    const desired = control.composeOverride(file, path.join(root, 'stackarr/docker-compose.yml'));
+    assert.equal(desired.services.stackarr.restart, 'unless-stopped');
+    assert.equal(desired.services['app-updater'].restart, 'no');
+    assert.equal(desired.services['image-cleanup'].restart, 'no');
+    // Recovery must recreate/reconcile from generated Compose; stopProject itself never starts.
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

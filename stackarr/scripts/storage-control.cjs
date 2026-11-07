@@ -456,7 +456,8 @@ async function checkGuest(file, { timeout = 8000, attempts = 2, now = Date.now }
 function composeOverride(file, source, rendered) {
   const text = fs.readFileSync(source, 'utf8').split(/^volumes:\s*$/m)[0];
   const services = {};
-  for (const match of text.matchAll(/^  ([a-z][a-z0-9-]*):\s*$/gm)) services[match[1]] = { restart: 'no' };
+  for (const match of text.matchAll(/^  ([a-z][a-z0-9-]*):\s*$/gm))
+    services[match[1]] = { restart: ['image-cleanup', 'app-updater'].includes(match[1]) ? 'no' : 'unless-stopped' };
   if (!services.stackarr || !services['app-updater']) throw new Error('Unrecognized Compose service layout');
   if (rendered) {
     for (const [name, service] of Object.entries(rendered.services || {})) {
@@ -480,34 +481,91 @@ function composeOverride(file, source, rendered) {
   }
   return { services };
 }
-async function watch(file) {
-  const project = projectName(file); // Retain containment scope after policy/marker loss.
+// Log only fixed failure categories: raw exception text may contain host paths or
+// subprocess stderr, while an unclassified failure must still stop the project.
+function hostFailureReason(error) {
+  const message = String(error?.message || '');
+  let reason = 'unclassified';
+  if (/Storage policy is unavailable/.test(message)) reason = 'policy-unavailable';
+  else if (/enrollment/.test(message)) reason = 'enrollment-invalid-or-unfinished';
+  else if (/migration/.test(message)) reason = 'migration-invalid-or-unfinished';
+  else if (/storage root symlink retargeted/.test(message)) reason = 'root-retargeted';
+  else if (/storage root volume identity changed or mount unavailable/.test(message))
+    reason = 'volume-identity-or-mount';
+  else if (/volume is read-only/.test(message)) reason = 'volume-read-only';
+  else if (/diskutil did not return/.test(message)) reason = 'diskutil-identity';
+  else if (/df did not return/.test(message)) reason = 'df-mount';
+  else if (/unsupported application-state filesystem/.test(message)) reason = 'unsupported-filesystem';
+  else if (/path does not belong to reported mount/.test(message)) reason = 'mount-mismatch';
+  else if (['ENOENT', 'EACCES', 'EPERM', 'ETIMEDOUT'].includes(error?.code)) reason = `io-${error.code.toLowerCase()}`;
+  const index = error?.storageRootIndex;
+  return Number.isSafeInteger(index) && index >= 0 && index < 10000 ? `${reason} root-index=${index}` : reason;
+}
+// A failed probe is not proof that a volume was removed. Keep refusing new
+// actions during the grace period, but do not stop healthy running services
+// unless a pinned identity mismatch or an explicit unsafe condition is proved.
+const TRANSIENT_GRACE_MS = 30000;
+function unsafeHostFailure(error) {
+  if (error?.storageFailureKind === 'unsafe') return true;
+  const message = String(error?.message || '');
+  return /storage root symlink retargeted|volume is read-only|unsupported application-state filesystem|path does not belong to reported mount|migration|enrollment|Storage policy is unavailable|invalid storage policy|Invalid enrollment marker|Invalid Compose project/.test(
+    message
+  );
+}
+function createWatchGuard(
+  project,
+  {
+    check = checkHost,
+    stop = stopNamedProject,
+    now = () => performance.now(),
+    log = console.error,
+    graceMs = TRANSIENT_GRACE_MS
+  } = {}
+) {
+  let firstFailure = null;
+  let lastFailure = null;
   let stopped = false;
-  let nextCapacityReconciliation = 0;
-  for (;;) {
+  return function tick() {
     try {
-      checkHost(file);
-      // Never automatically restart after a disconnect or interrupted migration.
-    } catch {
+      check();
+      firstFailure = null;
+      lastFailure = null;
+      stopped = false; // A manual recovery can rearm the guard.
+      return 'ready';
+    } catch (error) {
+      const reason = hostFailureReason(error);
+      if (firstFailure === null) firstFailure = now();
+      if (reason !== lastFailure) log(`Storage host check unavailable: ${reason}.`);
+      lastFailure = reason;
+      if (!unsafeHostFailure(error) && now() - firstFailure < graceMs) return 'grace';
+      if (stopped) return 'stopped';
       try {
-        const count = stopNamedProject(project);
-        if (!stopped)
-          console.error(
-            `Storage unavailable: stopped ${count} managed containers. Reconnect, check, then run stackarr up.`
-          );
+        const count = stop(project);
+        log(
+          `Storage ${unsafeHostFailure(error) ? 'unsafe' : `unavailable for ${graceMs}ms`}: stopped ${count} managed containers (${reason}). Reconnect, check, then run stackarr up.`
+        );
         stopped = true;
       } catch {
-        console.error('Storage unavailable; Docker stop could not be confirmed.');
+        log(`Storage ${reason}: Docker stop could not be confirmed; retrying.`);
       }
+      return stopped ? 'stopped' : 'stop-unconfirmed';
     }
+  };
+}
+async function watch(file) {
+  const project = projectName(file); // Retain containment scope after policy/marker loss.
+  const tick = createWatchGuard(project, { check: () => checkHost(file) });
+  let nextCapacityReconciliation = 0;
+  for (;;) {
+    tick(); // No automatic restart after a disconnect or interrupted migration.
     try {
       respond(file);
       if (!capacityWorker && Date.now() >= nextCapacityReconciliation) {
         startCapacityWorker(file, '--reconcile');
         nextCapacityReconciliation = Date.now() + 60000;
       }
-    } catch {
-      console.error('Storage responder unavailable.');
+    } catch (error) {
+      console.error(`Storage responder unavailable: ${hostFailureReason(error)}.`);
     }
     try {
       require('./storage-move.cjs').consume(file);
@@ -531,7 +589,10 @@ module.exports = {
   bridgeDir,
   usageForRoot,
   observe,
-  capacityFailure
+  capacityFailure,
+  hostFailureReason,
+  createWatchGuard,
+  TRANSIENT_GRACE_MS
 };
 if (require.main === module) {
   (async () => {

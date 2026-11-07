@@ -190,13 +190,19 @@ function validateRecord(record) {
 function verifyRoot(record, options = {}) {
   validateRecord(record);
   const current = captureRoot(record.path, options);
-  if (current.realPath !== record.realPath) throw new Error('storage root symlink retargeted');
+  if (current.realPath !== record.realPath) {
+    const error = new Error('storage root symlink retargeted');
+    error.storageFailureKind = 'unsafe';
+    throw error;
+  }
   if (
     current.mountPoint !== record.mountPoint ||
     current.uuid !== record.uuid ||
     current.filesystem !== record.filesystem
   ) {
-    throw new Error('storage root volume identity changed or mount unavailable');
+    const error = new Error('storage root volume identity changed or mount unavailable');
+    error.storageFailureKind = 'unsafe';
+    throw error;
   }
   return current;
 }
@@ -232,7 +238,16 @@ function readPolicy(policyFile) {
 
 function checkPolicy(policyFile, options = {}) {
   const policy = readPolicy(policyFile);
-  for (const root of policy.roots) verifyRoot(root, options);
+  for (const [index, root] of policy.roots.entries()) {
+    try {
+      verifyRoot(root, options);
+    } catch (error) {
+      // Ordinal identifies the failing enrolled root without exposing paths,
+      // UUIDs or subprocess output in the host monitor log.
+      if (error && typeof error === 'object') error.storageRootIndex = index;
+      throw error;
+    }
+  }
   return policy;
 }
 
