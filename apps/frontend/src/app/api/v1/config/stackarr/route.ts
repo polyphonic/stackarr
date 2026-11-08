@@ -2,6 +2,7 @@ import * as nodeCrypto from 'node:crypto';
 import path from 'node:path';
 import {
   accountUsernameValidationError,
+  isManagedTracearrPostgresUrl,
   portablePasswordValidationError,
   protectedEnvConfigChanged,
   readEnv,
@@ -580,11 +581,17 @@ function withGeneratedOptionalSecrets(config: StackarrEnv): StackarrEnv {
       unredactedConfigValue('TRACEARR_POSTGRES_PASSWORD') ||
       current.TRACEARR_POSTGRES_PASSWORD ||
       next.TRACEARR_DB_PASSWORD;
-    next.TRACEARR_DATABASE_URL = buildPostgresUrl(
-      next.TRACEARR_POSTGRES_USER || 'tracearr',
-      next.TRACEARR_POSTGRES_PASSWORD,
-      next.TRACEARR_POSTGRES_DATABASE || 'tracearr'
-    );
+    const requestedTracearrDatabaseUrl = unredactedConfigValue('TRACEARR_DATABASE_URL');
+    const tracearrDatabaseUrl = requestedTracearrDatabaseUrl || current.TRACEARR_DATABASE_URL;
+    next.TRACEARR_DATABASE_URL =
+      (!requestedTracearrDatabaseUrl || requestedTracearrDatabaseUrl === current.TRACEARR_DATABASE_URL) &&
+      isManagedTracearrPostgresUrl(current.TRACEARR_DATABASE_URL, current)
+        ? buildPostgresUrl(
+            next.TRACEARR_POSTGRES_USER || 'tracearr',
+            next.TRACEARR_POSTGRES_PASSWORD,
+            next.TRACEARR_POSTGRES_DATABASE || 'tracearr'
+          )
+        : tracearrDatabaseUrl;
     next.TRACEARR_JWT_SECRET =
       unredactedConfigValue('TRACEARR_JWT_SECRET') ||
       current.TRACEARR_JWT_SECRET ||
