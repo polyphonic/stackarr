@@ -607,7 +607,7 @@ services:
       org.opencontainers.image.title: Maintainerr
       org.opencontainers.image.description: Media library cleanup planning and collection management for Plex and Jellyfin.
       org.opencontainers.image.source: https://github.com/maintainerr/maintainerr
-      org.opencontainers.image.documentation: https://docs.maintainerr.info/latest/
+      org.opencontainers.image.documentation: https://docs.maintainerr.info/
       homepage.name: Maintainerr
       homepage.description: Library cleanup planner
       homepage.href: http://127.0.0.1:${MAINTAINERR_PORT:-6246}
