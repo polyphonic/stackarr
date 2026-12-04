@@ -65,6 +65,46 @@ test('Vercel limiter returns without waiting for analytics and retains throttlin
   await Promise.all(background);
 });
 
+test('a shared Redis connection keeps production, preview branches and limiter policies separate', async (t) => {
+  const stages = ['VERCEL', 'VERCEL_ENV', 'VERCEL_GIT_COMMIT_REF', 'DEPLOYMENT_ENV'] as const;
+  const original = stages.map((name) => process.env[name]);
+  t.after(() => {
+    for (const [i, name] of stages.entries()) {
+      const value = original[i];
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  process.env.VERCEL = '1';
+  process.env.DEPLOYMENT_ENV = 'production'; // Stale fallback must not override Vercel.
+  const keys: string[] = [];
+  t.mock.method(Ratelimit, 'slidingWindow', (limit: number) => () => ({
+    limit: async (_context: unknown, key: string) => {
+      keys.push(key);
+      return { success: true, limit, remaining: limit - 1, reset: Date.now(), pending: Promise.resolve() };
+    }
+  }));
+  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify([{ result: 1 }])));
+  const request = new NextRequest('https://example.test/api/telemetry/events');
+  for (const [stage, branch] of [
+    ['production', 'production'],
+    ['preview', 'feature/a'],
+    ['preview', 'feature-a']
+  ]) {
+    process.env.VERCEL_ENV = stage;
+    process.env.VERCEL_GIT_COMMIT_REF = branch;
+    await checkTelemetryRateLimit(request, config, 'ingest');
+    await checkTelemetryRateLimit(request, config, 'registration');
+  }
+  delete process.env.VERCEL_ENV;
+  await checkTelemetryRateLimit(request, config, 'ingest');
+  assert.equal(keys.length, 7);
+  assert.equal(new Set(keys).size, keys.length);
+  assert.match(keys[0], /^stackarr:telemetry:ingest:[a-f0-9]{64}$/);
+  assert.match(keys[1], /^stackarr:telemetry:registration:[a-f0-9]{64}$/);
+  for (const key of keys.slice(2)) assert.match(key, /^stackarr:telemetry:nonprod:[a-f0-9]{64}:/);
+});
+
 test('non-Vercel fallback ignores a spoofed Cloudflare IP and waits for pending work', async (t) => {
   const previousVercel = process.env.VERCEL;
   const previousPlatform = process.env.DEPLOYMENT_PLATFORM;
