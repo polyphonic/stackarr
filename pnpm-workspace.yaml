@@ -1,6 +1,8 @@
 packages:
   - "apps/*"
   - "packages/*"
+overrides:
+  "@upstash/core-analytics>@upstash/redis": "1.41.1"
 supportedArchitectures:
   os:
     - current
