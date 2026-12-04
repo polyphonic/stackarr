@@ -13,7 +13,7 @@ Configure environment variables separately for Production and Preview before dep
 - `STACKARR_TELEMETRY_COLLECTOR_ENABLED=true` to restore the collector.
 - `STACKARR_TELEMETRY_INGEST_KEY`: preserve the existing signing key so installed clients retain valid tokens.
 - `DATABASE_URL`: the existing Neon runtime connection; `DIRECT_URL` is used for deliberate migrations. Deployment does not automatically migrate or replace the database.
-- `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`: the existing Upstash Redis REST credentials.
+- `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`: Preview can share the production Redis database after the namespace-aware limiter is deployed. Production keeps its existing keys. Non-production counters and analytics use a separate namespace per stage and preview branch. Key prefixes prevent collisions, not credential misuse. Expose the connection only to trusted preview code.
 - `NEXT_PUBLIC_STACKARR_TELEMETRY_REGISTRATION_ENABLED=true` if the public registration flow should be shown. This does not opt installations into telemetry.
 
 Store credentials as sensitive Vercel environment variables, never as public variables or committed plaintext. The encrypted files under `src/env` are used by the Cloudflare deployment scripts; Next.js does not decrypt them automatically. Migrate their values with the matching dotenvx private key into Vercel's environment settings. Local development credentials point at local services and must not be copied into cloud deployments.

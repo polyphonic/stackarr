@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { Ratelimit } from '@upstash/ratelimit';
 import { Redis } from '@upstash/redis';
 import { ipAddress, waitUntil } from '@vercel/functions';
@@ -15,6 +15,7 @@ type TelemetryRateLimitConfig = {
 };
 
 type CachedLimiters = {
+  prefix: string;
   url: string;
   token: string;
   ingest: Ratelimit;
@@ -68,8 +69,17 @@ export function telemetryRateLimitIdentifier(policy: TelemetryRateLimitPolicy, a
 }
 
 function telemetryLimiters(config: TelemetryRateLimitConfig) {
+  const stage = process.env.VERCEL === '1' ? process.env.VERCEL_ENV : process.env.DEPLOYMENT_ENV;
+  // Keep existing production windows. Never infer production from NODE_ENV (also set on previews).
+  const scope = createHash('sha256')
+    .update(
+      JSON.stringify([stage ?? 'local', process.env.VERCEL_GIT_COMMIT_REF || process.env.VERCEL_URL || 'default'])
+    )
+    .digest('hex');
+  const prefix = stage === 'production' ? 'stackarr:telemetry' : `stackarr:telemetry:nonprod:${scope}`;
   if (
     cachedLimiters &&
+    cachedLimiters.prefix === prefix &&
     cachedLimiters.url === config.rateLimit.url &&
     cachedLimiters.token === config.rateLimit.token
   ) {
@@ -78,18 +88,19 @@ function telemetryLimiters(config: TelemetryRateLimitConfig) {
 
   const redis = new Redis(config.rateLimit);
   cachedLimiters = {
+    prefix,
     url: config.rateLimit.url,
     token: config.rateLimit.token,
     registration: new Ratelimit({
       redis,
       analytics: true,
-      prefix: 'stackarr:telemetry:registration',
+      prefix: `${prefix}:registration`,
       limiter: Ratelimit.slidingWindow(10, '1 h')
     }),
     ingest: new Ratelimit({
       redis,
       analytics: true,
-      prefix: 'stackarr:telemetry:ingest',
+      prefix: `${prefix}:ingest`,
       limiter: Ratelimit.slidingWindow(60, '1 m')
     })
   };
