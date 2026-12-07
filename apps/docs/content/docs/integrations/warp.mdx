@@ -1,0 +1,28 @@
+---
+title: Cloudflare WARP VPN
+description: Run Cloudflare’s official WARP container with an existing device enrollment and understand what it does and does not protect.
+---
+
+<ServiceIntegration slug="warp" />
+
+Cloudflare WARP is an outbound VPN. **P2P privacy** is one reason to use a VPN: when a torrent client's peer and tracker connections travel through the tunnel, peers see the VPN exit address rather than your home IP. A VPN does not make you anonymous. Cloudflare still operates the tunnel.
+
+**This integration starts a standalone VPN worker. It does not route Transmission, qBittorrent or any other app through it.** Starting the worker does not change the host's default route. A connected WARP status is not evidence that a torrent client is protected. Stackarr does not offer a per-app kill switch in this release.
+
+## What you need
+
+- The official, version-tagged `cloudflare/mesh:2026.10.0` container. Stackarr does not build a replacement WARP client image.
+- An existing Cloudflare One device enrollment and its private state. The device registration is different from a Cloudflare account API token or a fresh Mesh node token.
+- The matching device management file (`mdm.xml`), kept private on the Docker host and mounted read-only into the worker. Do not paste its contents into a dashboard, an MCP client, or a support request.
+
+## Reuse an enrollment
+
+For a migration, stop the old worker before connecting the new one. Use a separate working copy of the device state and retain the original for rollback. Never bring both workers online with the same registration. Check that Cloudflare reports the same device and the expected policy after the switch. This path does not create a new Mesh node, rotate a credential, or grant the worker access to your account API token.
+
+For a new installation without a registered device, see Cloudflare's [headless device enrollment guide](https://developers.cloudflare.com/cloudflare-one/tutorials/deploy-client-headless-linux/). To register a Mesh gateway rather than reuse a device, see the [official Mesh container guide](https://developers.cloudflare.com/mesh/guides/run-mesh-in-containers/). These are different enrollment flows; Stackarr does not perform either one automatically.
+
+## Before relying on a VPN for P2P
+
+Check traffic **from the client that needs privacy**, not only from the VPN worker. Peer, tracker and DNS traffic must stay inside the intended route over IPv4 and IPv6. If the tunnel disconnects or the worker restarts, the client must stop rather than fall back to the ordinary network. Until those tests pass for a client, treat it as **not protected**.
+
+[Cloudflare Tunnel and Access](./cloudflare) handle incoming connections to published services. They do not route outbound P2P traffic through WARP.
