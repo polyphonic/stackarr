@@ -7,6 +7,8 @@ description: Configure a Cloudflare Tunnel, Access allowlist, and per-app public
 
 Stackarr can publish selected app hostnames through Cloudflare Tunnel and place Cloudflare Access in front of each route. The origin stays on the private network. Stackarr does not need an inbound router port forward.
 
+For outbound traffic, see [Cloudflare WARP VPN](./warp). Tunnel and Access do not protect a torrent client's P2P connections.
+
 ## Before you start
 
 Prepare these values in Cloudflare:
