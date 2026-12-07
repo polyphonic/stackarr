@@ -21,6 +21,14 @@ For a migration, stop the old worker before connecting the new one. Use a separa
 
 For a new installation without a registered device, see Cloudflare's [headless device enrollment guide](https://developers.cloudflare.com/cloudflare-one/tutorials/deploy-client-headless-linux/). To register a Mesh gateway rather than reuse a device, see the [official Mesh container guide](https://developers.cloudflare.com/mesh/guides/run-mesh-in-containers/). These are different enrollment flows; Stackarr does not perform either one automatically.
 
+## Start and inspect the worker
+
+On the Docker host, pull `cloudflare/mesh:2026.10.0`. Set `WARP_MDM_FILE` to the absolute path of the owner-private management file and `WARP_STATE_VOLUME` to the name of the existing Docker volume containing the verified device registration. Do not use a new, empty volume. Stop any other worker using the same device, including on other hosts.
+
+With those values exported, run `ENABLE_WARP=true WARP_RETAINED_DEVICE_CONFIRMED=yes stackarr warp start`. Normal stack startup does not select this manual service. If the preflight refuses startup, verify the image, volume, file permissions and any other worker before retrying. Do not remove the original registration to clear a refusal.
+
+Open **Settings → Remote Access → Cloudflare and Public Access** for the WARP setup indicators. A local MCP client can call `stackarr_get_warp_vpn_status` in the `services` group. It sees only the configuration available to its process. Neither interface creates credentials, enrolls a new device, or verifies that a torrent client is using WARP.
+
 ## Before relying on a VPN for P2P
 
 Check traffic **from the client that needs privacy**, not only from the VPN worker. Peer, tracker and DNS traffic must stay inside the intended route over IPv4 and IPv6. If the tunnel disconnects or the worker restarts, the client must stop rather than fall back to the ordinary network. Until those tests pass for a client, treat it as **not protected**.
