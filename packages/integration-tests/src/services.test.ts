@@ -716,7 +716,7 @@ test('RomM library path changes queue storage mount reconciliation', async () =>
 
   assert.match(
     settingsEditor,
-    /const storageEnvKeys = \[[\s\S]*'GAMES_ROOT',[\s\S]*'ROMM_LIBRARY_ROOT',[\s\S]*'ROMM_STEAM_MAC_LIBRARY_ROOT',[\s\S]*'ROMM_STEAM_WINDOWS_LIBRARY_ROOT',[\s\S]*'ROMM_STEAM_LINUX_LIBRARY_ROOT'[\s\S]*\] as const;/
+    /const storageEnvKeys = \[[\s\S]*'GAMES_ROOT',[\s\S]*'ROMM_LIBRARY_ROOT'[\s\S]*\] as const;/
   );
   assert.match(settingsEditor, /body: JSON\.stringify\(\{ name: 'StackStart', confirmed: true \}\)/);
 });
@@ -735,15 +735,8 @@ test('app cards keep their Open action in the top-right grid cell', async () => 
   assert.match(styles, /\.openButton \{[\s\S]*grid-row: 1;[\s\S]*grid-column: 3;[\s\S]*align-self: start;/);
 });
 
-test('RomM Steam libraries are opt-in, independently mapped by desktop OS, and cleared when disabled', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'stackarr-romm-steam-test-'));
-  const directory = await readFile(path.join(repoRoot, 'apps/frontend/src/components/ServiceDirectory.tsx'), 'utf8');
-  const pathPicker = await readFile(path.join(repoRoot, 'apps/frontend/src/components/PathPicker.tsx'), 'utf8');
-
-  assert.match(directory, /field\.enabledWhen \? conditionMatches\(field\.enabledWhen, draft\) : true/);
-  assert.match(directory, /title=\{field\.description\}/);
-  assert.match(pathPicker, /<input[\s\S]*disabled=\{disabled\}/);
-
+test('RomM service settings expose native library paths without desktop mounts', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'stackarr-romm-native-test-'));
   try {
     const { stdout } = await execFile(
       process.execPath,
@@ -753,57 +746,20 @@ test('RomM Steam libraries are opt-in, independently mapped by desktop OS, and c
         '--input-type=module',
         '-e',
         `
-          const { readEnv, writeEnvConfig } = await import('./packages/core/src/env.ts');
-          const { getServiceConfigAction, updateServiceConfigAction } = await import('./packages/core/src/serviceCatalog.ts');
-
-          writeEnvConfig({
-            ROMM_STEAM_LIBRARY_ENABLED: 'true',
-            ROMM_STEAM_MAC_LIBRARY_ROOT: '/games/steam-mac',
-            ROMM_STEAM_WINDOWS_LIBRARY_ROOT: '/games/steam-windows',
-            ROMM_STEAM_LINUX_LIBRARY_ROOT: '/games/steam-linux'
-          });
-          const config = getServiceConfigAction({ service: 'romm' });
-          const fields = config.groups.flatMap((group) => group.fields);
-          const toggle = fields.find((field) => field.id === 'rommSteamLibraryEnabled');
-          const roots = ['rommSteamMacLibraryRoot', 'rommSteamWindowsLibraryRoot', 'rommSteamLinuxLibraryRoot']
-            .map((id) => fields.find((field) => field.id === id));
-          const result = updateServiceConfigAction({
-            service: 'romm',
-            values: { rommSteamLibraryEnabled: false }
-          });
-          const saved = readEnv();
-          console.log(JSON.stringify({
-            accepted: result.accepted,
-            toggle: { value: toggle?.value, infoHover: toggle?.infoHover },
-            roots: roots.map((field) => ({ id: field?.id, enabledWhen: field?.enabledWhen })),
-            saved: {
-              enabled: saved.ROMM_STEAM_LIBRARY_ENABLED,
-              mac: saved.ROMM_STEAM_MAC_LIBRARY_ROOT,
-              windows: saved.ROMM_STEAM_WINDOWS_LIBRARY_ROOT,
-              linux: saved.ROMM_STEAM_LINUX_LIBRARY_ROOT
-            }
-          }));
+          const { getServiceConfigAction } = await import('./packages/core/src/serviceCatalog.ts');
+          const fields = getServiceConfigAction({ service: 'romm' }).groups.flatMap((group) => group.fields);
+          console.log(JSON.stringify(fields.map((field) => field.id)));
         `
       ],
-      {
-        cwd: repoRoot,
-        env: {
-          ...process.env,
-          STACKARR_DATABASE_FILE: path.join(root, 'stackarr.db')
-        }
-      }
+      { cwd: repoRoot, env: { ...process.env, STACKARR_DATABASE_FILE: path.join(root, 'stackarr.db') } }
     );
-
-    assert.deepEqual(JSON.parse(stdout), {
-      accepted: true,
-      toggle: { value: 'true', infoHover: true },
-      roots: [
-        { id: 'rommSteamMacLibraryRoot', enabledWhen: { fieldId: 'rommSteamLibraryEnabled', value: true } },
-        { id: 'rommSteamWindowsLibraryRoot', enabledWhen: { fieldId: 'rommSteamLibraryEnabled', value: true } },
-        { id: 'rommSteamLinuxLibraryRoot', enabledWhen: { fieldId: 'rommSteamLibraryEnabled', value: true } }
-      ],
-      saved: { enabled: 'false', mac: '', windows: '', linux: '' }
-    });
+    const fields = JSON.parse(stdout) as string[];
+    assert.ok(fields.includes('rommLibraryRoot'));
+    assert.ok(fields.includes('rommAdditionalGamesRoot'));
+    assert.ok(fields.includes('rommSteamGridDbApiKey'));
+    assert.ok(fields.every((field) => !/^rommSteam(?:Library|Mac|Windows|Linux)/.test(field)));
+    const compose = await readFile(path.join(repoRoot, 'stackarr/docker-compose.yml'), 'utf8');
+    assert.doesNotMatch(compose, /\/romm\/Steam(?:Windows|Linux)?(?:\s|"|$)/m);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -834,10 +790,6 @@ test('dashboard settings recreate only Compose services affected by changed envi
     'ROMM_FLASHPOINT_API_ENABLED',
     'ROMM_HLTB_API_ENABLED',
     'ROMM_TGDB_API_ENABLED',
-    'ROMM_STEAM_LIBRARY_ENABLED',
-    'ROMM_STEAM_MAC_LIBRARY_ROOT',
-    'ROMM_STEAM_WINDOWS_LIBRARY_ROOT',
-    'ROMM_STEAM_LINUX_LIBRARY_ROOT',
     'ROMM_ENABLE_RESCAN_ON_FILESYSTEM_CHANGE',
     'ROMM_RESCAN_ON_FILESYSTEM_CHANGE_DELAY',
     'ROMM_ENABLE_SCHEDULED_UPDATE_LAUNCHBOX_METADATA',
@@ -851,7 +803,6 @@ test('dashboard settings recreate only Compose services affected by changed envi
   assert.deepEqual(composeServicesAffectedByEnvironment(compose, ['TRANSMISSION_PASSWORD']), ['transmission']);
   assert.deepEqual(composeServicesAffectedByEnvironment(compose, ['RADARR_POSTGRES_PASSWORD']), ['radarr']);
   assert.deepEqual(composeServicesAffectedByEnvironment(compose, ['IMMICH_VERSION']), ['immich', 'immich-ml']);
-  assert.deepEqual(composeServicesAffectedByEnvironment(compose, ['ROMM_STEAM_LIBRARY_ENABLED']), ['romm']);
   assert.deepEqual(composeServicesAffectedByEnvironment(compose, ['ENABLE_ROMM']), ['romm']);
   assert.deepEqual(composeServicesAffectedByEnvironment(compose, ['ENABLE_QUESTARR']), ['questarr']);
   assert.deepEqual(composeServicesAffectedByEnvironment(compose, ['ENABLE_YOUTARR']), ['youtarr', 'youtarr-db']);
