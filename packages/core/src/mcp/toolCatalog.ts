@@ -581,6 +581,15 @@ export const stackarrToolCatalog: ToolCatalogEntry[] = [
     description: 'Send the opt-in telemetry heartbeat to the configured first-party endpoint.'
   },
   {
+    name: 'stackarr_get_warp_vpn_status',
+    category: 'services',
+    scopes: ['services:read'],
+    risk: 'read',
+    enabledForLocalMcp: true,
+    remoteReadyDefault: false,
+    description: 'Inspect local WARP VPN setup without reading device credentials or inferring P2P protection.'
+  },
+  {
     name: 'stackarr_get_cloudflare_access',
     category: 'stack',
     scopes: ['stack:read'],

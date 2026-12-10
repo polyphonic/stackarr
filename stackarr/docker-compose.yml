@@ -1,6 +1,55 @@
 name: ${STACKARR_COMPOSE_PROJECT_NAME:-stackarr}
 
 services:
+  warp-resolver-init:
+    profiles: ['warp-manual']
+    image: ${WARP_IMAGE:-cloudflare/mesh:2026.10.0}
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    volumes:
+      - warp-resolver:/resolver
+    entrypoint: ['/bin/sh', '-ec']
+    command:
+      - |
+        test ! -L /resolver/resolv.conf
+        if ! test -e /resolver/resolv.conf; then
+          umask 022
+          printf 'nameserver 127.0.2.2\nnameserver 127.0.2.3\n' > /resolver/resolv.conf
+        fi
+        test -f /resolver/resolv.conf
+    restart: 'no'
+
+  # Retained, already-enrolled device only. Never selected by normal startup.
+  # No application shares this namespace; no ports or host routes are published.
+  warp:
+    profiles: ['warp-manual']
+    image: ${WARP_IMAGE:-cloudflare/mesh:2026.10.0}
+    environment:
+      SRCNAT_ENABLED: 'false'
+    volumes:
+      - warp-official-state:/var/lib/cloudflare-warp
+      - type: volume
+        source: warp-resolver
+        target: /etc/resolv.conf
+        volume:
+          subpath: resolv.conf
+    depends_on:
+      warp-resolver-init:
+        condition: service_completed_successfully
+    secrets:
+      - source: warp-mdm
+        target: /var/lib/cloudflare-warp/mdm.xml
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, SETUID, SETGID]
+    read_only: true
+    tmpfs: [/run, /run/dbus, /tmp, /var/log/cloudflare-warp]
+    security_opt: ['no-new-privileges:true']
+    restart: 'no'
+
   image-cleanup:
     profiles:
       - maintenance
@@ -1352,6 +1401,10 @@ services:
     restart: unless-stopped
 
 volumes:
+  warp-resolver:
+  warp-official-state:
+    external: true
+    name: ${WARP_STATE_VOLUME:-stackarr-warp-official-state}
   stackarr-state:
   redis-data:
   immich-model-cache:
@@ -1361,3 +1414,7 @@ volumes:
     name: ${COMPOSE_PROJECT_NAME:-stackarr}_flaresolverr-config
   romm-root:
     name: ${COMPOSE_PROJECT_NAME:-stackarr}_romm-root
+
+secrets:
+  warp-mdm:
+    file: ${WARP_MDM_FILE:-./warp-mdm.plist}

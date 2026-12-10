@@ -449,6 +449,20 @@ const serviceIntegrationDefinitions = [
       'Stackarr provisions one private Redis service for compatible apps such as Tracearr, Immich, and RomM, persists its durable data, monitors the container, and keeps it off the public service-link surface.'
   },
   {
+    slug: 'warp',
+    name: 'Cloudflare WARP VPN',
+    logo: 'cloudflare',
+    category: 'Outbound VPN',
+    role: 'Standalone VPN worker',
+    hero: 'WARP connects an enrolled device to Cloudflare. Starting the worker does not change the network used by another app.',
+    whatItDoes: [
+      'Uses the official Cloudflare image and a retained device registration.',
+      'Provides a VPN exit address for traffic actually sent through the tunnel.'
+    ],
+    stackarr:
+      'P2P privacy requires the torrent client to use the VPN and stop if it disconnects. This standalone integration does not attach clients or provide a per-app kill switch.'
+  },
+  {
     slug: 'cloudflare',
     name: 'Cloudflare',
     logo: 'cloudflare',
@@ -465,7 +479,7 @@ const serviceIntegrationDefinitions = [
   }
 ] satisfies ServiceIntegration[];
 
-const serviceSlugs = new Set(['cloudflare', 'docker', 'postgres', 'redis']);
+const serviceSlugs = new Set(['cloudflare', 'docker', 'postgres', 'redis', 'warp']);
 const compareIntegrationNames = (left: ServiceIntegration, right: ServiceIntegration) =>
   left.name.localeCompare(right.name, 'en', { numeric: true, sensitivity: 'base' });
 

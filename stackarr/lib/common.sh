@@ -2570,7 +2570,9 @@ stackarr_compose() {
         storage_args=(-f "$project_dir/storage-override.json")
     fi
 
-    if [[ "$migrate_volumes" == true ]]; then
+    # Starting the standalone VPN must not stop unrelated legacy app containers
+    # to migrate their image volumes. Keep the normal storage checks above.
+    if [[ "$migrate_volumes" == true && "$*" != '--profile warp-manual up -d --pull never warp' ]]; then
         migrate_legacy_image_volumes
     fi
 

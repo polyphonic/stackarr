@@ -328,6 +328,7 @@ export function SettingsEditor({ section, env, settings }: Props) {
   const separate4kEnabled = envBool('ENABLE_4K_SERVARR', draftSettings.profiles.preferSeparateHd4kInstances);
   const telemetryFeatureEnabled = true;
   const advancedEnvKeys = Object.keys(draftEnv)
+    .filter((key) => key !== 'ENABLE_WARP' && !key.startsWith('WARP_'))
     .filter((key) => /^[A-Z][A-Z0-9_]*$/.test(key))
     .filter((key) => telemetryFeatureEnabled || !key.startsWith('STACKARR_TELEMETRY_'))
     .sort();

@@ -167,9 +167,10 @@ import {
 import { z } from 'zod';
 import { serializeError } from './errors';
 import { jsonContent } from './format';
+import { getWarpVpnSetupStatus } from './tools/warpVpn';
 
 type Handler = (input: any) => Promise<unknown> | unknown;
-type ToolDef = { name: string; description: string; shape: z.ZodRawShape; handler: Handler };
+type ToolDef = { name: string; description: string; shape: z.ZodRawShape; handler: Handler; localOnly?: boolean };
 const empty = {};
 const service = { service: z.string() };
 const dangerous = { reason: z.string().optional() };
@@ -891,6 +892,13 @@ const tools: ToolDef[] = [
     handler: sendTelemetryAction
   },
   {
+    name: 'stackarr_get_warp_vpn_status',
+    description: 'Read local WARP VPN setup. This does not verify the connection or protect P2P applications.',
+    shape: empty,
+    handler: getWarpVpnSetupStatus,
+    localOnly: true
+  },
+  {
     name: 'stackarr_get_cloudflare_access',
     description: 'Get Cloudflare Access allowlist settings and required token permissions.',
     shape: empty,
@@ -1530,7 +1538,7 @@ export function registerStackarrTools(
 
   for (const tool of tools) {
     const meta = enabledTools.get(tool.name);
-    if (!meta) continue;
+    if (!meta || (tool.localOnly && options.caller?.startsWith('mcp-remote:'))) continue;
 
     server.registerTool(
       tool.name,
