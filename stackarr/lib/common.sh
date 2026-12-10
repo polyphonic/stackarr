@@ -1282,6 +1282,12 @@ load_env() {
     : "${CLOUDFLARE_ACCESS_ENABLED:=false}"
     : "${CLOUDFLARE_ACCESS_ALLOWED_EMAILS:=}"
     : "${CLOUDFLARE_ACCESS_SESSION_DURATION:=720h}"
+    : "${CLOUDFLARE_FRIENDS_RECONCILE_ENABLED:=false}"
+    : "${CLOUDFLARE_FRIENDS_POLICY_ID:=}"
+    : "${CLOUDFLARE_FRIENDS_APP_IDS:=}"
+    : "${CLOUDFLARE_FRIENDS_PINNED_EMAILS:=}"
+    : "${CLOUDFLARE_FRIENDS_HOOK_SECRET_FILE:=}"
+    : "${CLOUDFLARE_FRIENDS_API_TOKEN_FILE:=$STATE_ROOT/cloudflare-api-token}"
     : "${SEERR_ORIGIN_URL:=http://127.0.0.1:5055}"
     apply_browser_link_runtime_defaults
     case "$(lowercase "$PREFERRED_TORRENT_CLIENT")" in
@@ -2215,7 +2221,19 @@ remove_inactive_torrent_client_container() {
     local inactive
 
     inactive="$(inactive_torrent_client)"
+    prune_disabled_service_cloudflare_route "$inactive"
     stackarr_compose --profile "$inactive" rm -f -s "$inactive" >/dev/null 2>&1 || true
+}
+
+prune_disabled_service_cloudflare_route() {
+    local service="$1"
+    # The host CLI, not the app container, owns remote cleanup. Failure holds
+    # container removal and leaves the configured route for recovery.
+    if [[ -n "${CLOUDFLARE_TUNNEL_ROUTES:-}" ]]; then
+        [[ -f "$STACKARR_REPO_ROOT/stackarr/scripts/cloudflare.sh" ]] || fail "Cloudflare host CLI missing; cannot confirm cleanup for disabled $service"
+        "$STACKARR_REPO_ROOT/stackarr/scripts/cloudflare.sh" routes prune-disabled "$service" || fail "Cloudflare route cleanup incomplete for disabled $service"
+        load_env
+    fi
 }
 
 remove_disabled_optional_containers() {
@@ -2223,6 +2241,7 @@ remove_disabled_optional_containers() {
 
     for service in movies tv radarr4k sonarr4k bazarr lidarr bookorbit immich romm questarr youtarr tinymediamanager recyclarr flaresolverr tidarr seerr pulsarr tdarr maintainerr cleanuparr mosquitto homeassistant frigate agregarr tracearr; do
         if ! optional_service_enabled "$service"; then
+            prune_disabled_service_cloudflare_route "$service"
             stackarr_compose --profile "$service" rm -f -s "$service" >/dev/null 2>&1 || true
         fi
     done
