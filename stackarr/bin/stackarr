@@ -157,6 +157,10 @@ case "$cmd" in
         shift || true
         exec "$ROOT_DIR/scripts/cloudflare.sh" "$@"
         ;;
+    warp)
+        shift || true
+        exec /bin/bash "$ROOT_DIR/scripts/warp.sh" "$@"
+        ;;
     startup)
         shift || true
         sub="${1:-help}"
@@ -330,6 +334,7 @@ Stackarr commands:
   stackarr plex-check
   stackarr portless apply|install|status|uninstall
   stackarr cloudflare install|start|stop|status|delete|uninstall
+  stackarr warp start  (standalone VPN, existing device only)
   stackarr startup install|uninstall
   stackarr backup install|uninstall|permissions|run|postgres status|test|run|run-due|export --output PATH
   stackarr postgres-backup status|test|run|run-due|export --output PATH

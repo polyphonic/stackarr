@@ -1,4 +1,11 @@
-import { readEnv, readJsonPreset, readSettings, redactEnv } from '@stackarr/core';
+import {
+  omitHostManagedWarpConfig,
+  readEnv,
+  readJsonPreset,
+  readSettings,
+  redactEnv,
+  warpConfigurationStatus
+} from '@stackarr/core';
 import { notFound, redirect } from 'next/navigation';
 import { PageBody, Toolbar } from '../../../components/AppFrame';
 import { CloudflareSyncPanel } from '../../../components/CloudflareSyncPanel';
@@ -7,6 +14,7 @@ import { SettingsEditor } from '../../../components/SettingsEditor';
 import { StorageMove } from '../../../components/StorageMove';
 import { SubNav } from '../../../components/SubNav';
 import { Panel, Table } from '../../../components/ui';
+import { WarpVpnStatus } from '../../../components/WarpVpnStatus';
 import { requireDashboardAuth } from '../../../lib/serverAuth';
 
 export const dynamic = 'force-dynamic';
@@ -34,7 +42,7 @@ export default async function SettingsSectionPage({ params }: { params: Promise<
   const appRedirect = appSettingsRedirect(section, env.PREFERRED_TORRENT_CLIENT);
   if (appRedirect) redirect(appRedirect);
   if (!Object.prototype.hasOwnProperty.call(titles, section)) notFound();
-  const safeEnv = redactEnv(env);
+  const safeEnv = omitHostManagedWarpConfig(redactEnv(env));
   const settings = readSettings();
   const title = titles[section] ?? 'Settings';
 
@@ -107,6 +115,7 @@ export default async function SettingsSectionPage({ params }: { params: Promise<
         )}
         {section === 'connect' && (
           <Panel title="Cloudflare and Public Access">
+            <WarpVpnStatus status={warpConfigurationStatus(env)} />
             <CloudflareSyncPanel />
             <SettingsEditor
               key={[
