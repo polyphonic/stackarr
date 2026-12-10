@@ -450,7 +450,7 @@ function ConfigGroups({
               key={field.id}
               disabled={!enabled}
               field={field}
-              savedPreview={field.secret && field.value ? String(field.value) : undefined}
+              hasSavedSecret={Boolean(field.secret && field.value)}
               value={draft[field.id]}
               onChange={(value) => onChange(field, value)}
             />
@@ -609,13 +609,13 @@ function favoriteFromService(service: ServiceConfigModel['service']): ServiceFav
 
 function FieldEditor({
   field,
-  savedPreview,
+  hasSavedSecret,
   value,
   onChange,
   disabled = false
 }: {
   field: ServiceConfigField;
-  savedPreview?: string;
+  hasSavedSecret?: boolean;
   value: unknown;
   onChange: (value: unknown) => void;
   disabled?: boolean;
@@ -644,12 +644,15 @@ function FieldEditor({
         </Label>
         <TextArea
           className={styles.jsonInput}
-          placeholder={savedPreview}
+          placeholder={hasSavedSecret ? 'Leave blank to keep saved value' : undefined}
           value={String(value ?? '')}
           onChange={(event) => onChange(event.target.value)}
           spellCheck={false}
         />
         {field.description && <Description>{field.description}</Description>}
+        {field.secret && hasSavedSecret && (
+          <Description>Saved value exists. Leave blank to keep it unchanged.</Description>
+        )}
       </TextField>
     );
   }
@@ -682,7 +685,7 @@ function FieldEditor({
       ) : (
         <Input
           autoComplete={field.type === 'password' ? 'off' : undefined}
-          placeholder={savedPreview}
+          placeholder={hasSavedSecret ? 'Leave blank to keep saved value' : undefined}
           spellCheck={field.type === 'password' ? false : undefined}
           type={field.type === 'number' ? 'number' : field.type === 'password' ? 'password' : 'text'}
           value={String(value ?? '')}
@@ -690,6 +693,9 @@ function FieldEditor({
         />
       )}
       {field.description && <Description>{field.description}</Description>}
+      {field.secret && hasSavedSecret && (
+        <Description>Saved value exists. Leave blank to keep it unchanged.</Description>
+      )}
     </TextField>
   );
 }
