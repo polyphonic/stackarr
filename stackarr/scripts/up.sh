@@ -10,6 +10,12 @@ load_env
 wait_for_stackarr_storage
 if [[ "${STACKARR_RUN_SOURCE:-}" == "startup" ]]; then
     wait_for_docker_runtime "${STACKARR_DOCKER_WAIT_SECONDS:-600}"
+    # Login is not a deployment. Never render/apply Compose, pull images, or
+    # infer that a manually stopped container should be restarted. Docker's
+    # own restart policy handles ordinary reboot recovery; storage-guard stops
+    # require an explicit operator restart after checking the reason.
+    "$ROOT_DIR/scripts/startup-existing.sh"
+    exit 0
 else
     ensure_docker_runtime
 fi

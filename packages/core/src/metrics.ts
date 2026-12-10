@@ -9,7 +9,7 @@ export { diskUsageKey } from './diskUsageIdentity';
 import { readEnv, type StackarrEnv } from './env';
 import { type CapacityStatus, readHostCapacity } from './hostCapacity';
 import { type EnclosingMount, readHostCapacityReport } from './hostCapacityReport';
-import { composePath, composeProjectDir, composeProjectName, repoRoot } from './paths';
+import { composeProjectName, repoRoot } from './paths';
 import { discoverServiceStorage, type StorageAssociation, type StorageDiscovery } from './serviceStorage';
 import { getServices, serviceDisplayName } from './services';
 import { readTasks } from './tasks';
@@ -35,6 +35,7 @@ export type StackMetrics = {
     disabled: number;
     missing: number;
     dockerRunning: number | null;
+    dockerRunningError?: 'timeout' | 'unauthorized' | 'unavailable';
   };
   performance: {
     cpuLoadPercent: number;
@@ -74,6 +75,7 @@ export function getStackMetrics(paths: string[] = [], disks?: StackMetrics['disk
   const memoryFreeBytes = os.freemem();
   const loadAverage = os.loadavg();
   const cpuCount = Math.max(os.cpus().length, 1);
+  const runtime = readDockerRunningCount();
 
   return {
     generatedAt: new Date().toISOString(),
@@ -82,7 +84,8 @@ export function getStackMetrics(paths: string[] = [], disks?: StackMetrics['disk
       configured: services.filter((service) => service.status === 'configured').length,
       disabled: services.filter((service) => service.status === 'disabled').length,
       missing: services.filter((service) => service.status === 'missing').length,
-      dockerRunning: readDockerRunningCount()
+      dockerRunning: runtime.count,
+      ...(runtime.error ? { dockerRunningError: runtime.error } : {})
     },
     performance: {
       cpuLoadPercent: Math.min(100, Math.round((loadAverage[0] / cpuCount) * 100)),
@@ -106,35 +109,48 @@ export async function getConfiguredStackMetrics() {
   return getStackMetrics([], await configuredDiskUsages(readEnv()));
 }
 
-function readDockerRunningCount() {
+export function readDockerRunningCount(
+  project = composeProjectName,
+  run: typeof execFileSync = execFileSync
+): { count: number | null; error?: StackMetrics['serviceCounts']['dockerRunningError'] } {
   try {
-    const output = execFileSync(
+    const output = run(
       'docker',
       [
-        'compose',
-        '--project-name',
-        composeProjectName,
-        '--project-directory',
-        composeProjectDir,
-        '-f',
-        composePath,
         'ps',
-        '--status',
-        'running',
-        '--services'
+        '--filter',
+        `label=com.docker.compose.project=${project}`,
+        '--filter',
+        'status=running',
+        '--format',
+        '{{.Label "com.docker.compose.service"}}|{{.Label "com.docker.compose.oneoff"}}'
       ],
       {
-        cwd: repoRoot,
         encoding: 'utf8',
-        env: { ...process.env, ...readEnv() },
-        timeout: 2500,
-        stdio: ['ignore', 'pipe', 'ignore']
+        timeout: 5000,
+        stdio: ['ignore', 'pipe', 'pipe']
       }
-    );
+    ) as string;
 
-    return output.split(/\r?\n/).filter(Boolean).length;
-  } catch {
-    return null;
+    const services = new Set<string>();
+    for (const line of output.split(/\r?\n/).filter(Boolean)) {
+      const [service, oneoff, extra] = line.split('|');
+      if (!service || extra !== undefined || !/^(true|false)$/i.test(oneoff)) throw new Error('Invalid Docker labels');
+      if (oneoff.toLowerCase() === 'false') services.add(service);
+    }
+    return { count: services.size };
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException & { stderr?: string | Buffer; killed?: boolean };
+    const detail = `${failure.message ?? ''} ${String(failure.stderr ?? '')}`;
+    return {
+      count: null,
+      error:
+        failure.code === 'ETIMEDOUT' || failure.killed
+          ? 'timeout'
+          : failure.code === 'EACCES' || failure.code === 'EPERM' || /permission denied|unauthorized/i.test(detail)
+            ? 'unauthorized'
+            : 'unavailable'
+    };
   }
 }
 
