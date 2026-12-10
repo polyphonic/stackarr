@@ -343,34 +343,6 @@ const serviceGroups: Record<string, GroupDefinition[]> = {
         'ROMM_ADDITIONAL_GAMES_ROOT',
         'Optional staging folder available at /romm/additional-games. It does not change or automatically scan the active library. Leave blank to use the library folder here too.'
       ),
-      envCheckbox(
-        'rommSteamLibraryEnabled',
-        'Enable Steam desktop libraries',
-        'ROMM_STEAM_LIBRARY_ENABLED',
-        'Off by default. Enable only when this Stackarr host can access Steam library folders, either from a local Steam installation or a mounted share. A NAS with no accessible Steam library should leave this disabled.',
-        { infoHover: true }
-      ),
-      envPath(
-        'rommSteamMacLibraryRoot',
-        'Steam Mac Library Root',
-        'ROMM_STEAM_MAC_LIBRARY_ROOT',
-        'Steam library folder containing steamapps for macOS games. Mounted at /romm/Steam for the canonical mac platform.',
-        { enabledWhen: { fieldId: 'rommSteamLibraryEnabled', value: true } }
-      ),
-      envPath(
-        'rommSteamWindowsLibraryRoot',
-        'Steam Windows Library Root',
-        'ROMM_STEAM_WINDOWS_LIBRARY_ROOT',
-        'Steam library folder containing steamapps for Windows games. Mounted at /romm/SteamWindows for the canonical win platform.',
-        { enabledWhen: { fieldId: 'rommSteamLibraryEnabled', value: true } }
-      ),
-      envPath(
-        'rommSteamLinuxLibraryRoot',
-        'Steam Linux Library Root',
-        'ROMM_STEAM_LINUX_LIBRARY_ROOT',
-        'Steam library folder containing steamapps for Linux games. Mounted at /romm/SteamLinux for the canonical linux platform.',
-        { enabledWhen: { fieldId: 'rommSteamLibraryEnabled', value: true } }
-      ),
       envPath('rommAssetsRoot', 'Assets Root', 'ROMM_ASSETS_ROOT'),
       envPath('rommConfigRoot', 'Config Root', 'ROMM_CONFIG_ROOT'),
       envPath('rommResourcesRoot', 'Resources Root', 'ROMM_RESOURCES_ROOT'),
@@ -1039,15 +1011,6 @@ export function updateServiceConfigAction(input: {
   }
 
   const currentEnv = readEnv();
-  if (
-    summary.name === 'romm' &&
-    !envFlag(envPatch.ROMM_STEAM_LIBRARY_ENABLED ?? currentEnv.ROMM_STEAM_LIBRARY_ENABLED, false)
-  ) {
-    envPatch.ROMM_STEAM_MAC_LIBRARY_ROOT = '';
-    envPatch.ROMM_STEAM_WINDOWS_LIBRARY_ROOT = '';
-    envPatch.ROMM_STEAM_LINUX_LIBRARY_ROOT = '';
-  }
-
   if (Object.keys(envPatch).length > 0) {
     const credentialValidationError = validateCredentialPatch(envPatch, currentEnv);
     if (credentialValidationError) {
