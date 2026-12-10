@@ -85,7 +85,9 @@ export function DashboardClient({
             <small>Container runtime</small>
             <strong>
               {metrics.serviceCounts.dockerRunning === null
-                ? 'Status unavailable'
+                ? metrics.serviceCounts.dockerRunningError === 'timeout'
+                  ? 'Count timed out'
+                  : 'Status unavailable'
                 : String(metrics.serviceCounts.dockerRunning) + ' running'}
             </strong>
           </div>
@@ -357,8 +359,18 @@ function buildAttentionItems(
     });
   if (metrics.serviceCounts.dockerRunning === null)
     items.push({
-      label: 'Docker Status Is Unavailable',
-      detail: 'Stackarr could not read the container runtime.',
+      label:
+        metrics.serviceCounts.dockerRunningError === 'timeout'
+          ? 'Container Count Timed Out'
+          : metrics.serviceCounts.dockerRunningError === 'unauthorized'
+            ? 'Container Runtime Access Denied'
+            : 'Container Runtime Unavailable',
+      detail:
+        metrics.serviceCounts.dockerRunningError === 'timeout'
+          ? 'The container count timed out. This does not mean Docker is offline.'
+          : metrics.serviceCounts.dockerRunningError === 'unauthorized'
+            ? 'Stackarr does not have permission to read the container runtime.'
+            : 'Stackarr could not read the container runtime.',
       href: '/system/status',
       action: 'Diagnose',
       tone: 'warn'
