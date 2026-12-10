@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.3.0-alpha.27](https://github.com/polyphonic/stackarr/compare/v0.3.0-alpha.26...v0.3.0-alpha.27) (2026-12-10)
+
+
+### Added
+
+* **warp:** run the official VPN with retained device enrollment ([54bda4e](https://github.com/polyphonic/stackarr/commit/54bda4e486d2b9622fb7a4f474a2986eefd5e55c))
+* **warp:** use the official Cloudflare VPN image ([9f6d110](https://github.com/polyphonic/stackarr/commit/9f6d1107d6c80d76a11f2b962bf34682ca4c637d))
+
+
+### Fixed
+
+* **telemetry:** patch Upstash SDKs and isolate preview keys ([d5ea6aa](https://github.com/polyphonic/stackarr/commit/d5ea6aab68791b9fb6088c56ef56effd90014224))
+* **telemetry:** patch Upstash SDKs and isolate preview keys ([1cadc28](https://github.com/polyphonic/stackarr/commit/1cadc281b52cf1a4d41027fdf9346ce240326d6f))
+
+
+### Documentation
+
+* **warp:** distinguish the standalone VPN from P2P protection ([faf3aa6](https://github.com/polyphonic/stackarr/commit/faf3aa6c551be7a6de32776402167d24e598995c))
+
+
+### Changed
+
+* **romm:** use native desktop library folders ([e4e887d](https://github.com/polyphonic/stackarr/commit/e4e887df42514ea8ad1fdbae456cb087b6ca2afd))
+* **romm:** use native desktop library folders ([f1f7226](https://github.com/polyphonic/stackarr/commit/f1f7226dc1da32f6c44c5975fcf28ea757a1964c))
+
+
+### Continuous integration
+
+* **release:** recover publication from an existing release tag ([206e92b](https://github.com/polyphonic/stackarr/commit/206e92b77de3d11e494d84e9a9022680e21dc1c8))
+* **release:** recover publication from an existing release tag ([48dfa44](https://github.com/polyphonic/stackarr/commit/48dfa442c6913d7d065720f9064766b922fbea90))
+
 ## [0.3.0-alpha.26](https://github.com/polyphonic/stackarr/compare/v0.3.0-alpha.25...v0.3.0-alpha.26) (2026-11-08)
 
 
