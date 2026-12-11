@@ -924,7 +924,7 @@ test('Cleanuparr credential sync updates its single local owner and revokes sess
   }
 });
 
-test('saved secret fields expose only a middle-truncated preview', async () => {
+test('saved secret values stay redacted in API data and editor indicates preservation without showing preview', async () => {
   const { redactEnv } = await import('../../core/src/env.ts');
   const safe = redactEnv({
     ROMM_IGDB_CLIENT_SECRET: 'abcdefghijklmnop',
@@ -936,7 +936,9 @@ test('saved secret fields expose only a middle-truncated preview', async () => {
   assert.equal(safe.ROMM_IGDB_CLIENT_SECRET, 'abcdef...mnop');
   assert.equal(safe.MOBYGAMES_API_KEY, 'to...23');
   assert.equal(safe.TRACEARR_CLAIM_CODE, 'a...c');
-  assert.match(directory, /placeholder=\{savedPreview\}/);
+  assert.match(directory, /hasSavedSecret=\{Boolean\(field\.secret && field\.value\)\}/);
+  assert.match(directory, /Saved value exists\. Leave blank to keep it unchanged\./);
+  assert.doesNotMatch(directory, /placeholder=\{savedPreview\}/);
   assert.doesNotMatch(directory, /placeholder=\{saved \? 'Saved'/);
 });
 
