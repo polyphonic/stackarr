@@ -1,0 +1,27 @@
+# Optional Friends Access reconciliation (manual signed snapshot)
+
+**Off by default.** This is not automatic Plex membership synchronization. [Plex's documented webhooks](https://support.plex.tv/articles/115002267687-webhooks) cover library, playback, device and server events, not friend additions/removals. [Pulsarr native webhooks](https://jamcalli.github.io/Pulsarr/docs/notifications/native-webhooks) list `user.created` but not a corresponding removal or authoritative complete-membership event. Its watchlist events are not membership events. [Tautulli notification agents](https://docs.tautulli.com/using-tautulli/notification-agents-guide) cover playback, library and device activity, not reliable friend membership transitions. Do not attach a watchlist/playback webhook to this command and call it a Friends sync. An external trusted operator/integration must supply a **complete, validated** email snapshot on each explicit invocation. This feature never reads Plex credentials, polls, schedules a cron job, or alters Plex membership.
+
+Create a separate **reusable** Cloudflare Access policy named exactly `Friends`, decision `allow`, with only individual email include rules; attach it only to the explicitly permitted Friends apps. Do **not** share it with an owner/family app. The command checks all pages of Access applications before a write and refuses an incomplete inventory, changed policy identity, broad rules, missing app attachment, or a shared attachment. Cloudflare [reusable policy update API](https://developers.cloudflare.com/api/resources/zero_trust/subresources/access/subresources/policies/methods/update) requires an account-scoped token with Access Apps and Policies read/write. This integration updates only that policy's email include rules; it never creates policies or attaches apps. It preserves owner and pre-existing email pins and session duration. Nonstandard policy options should be reviewed manually before enabling; use a dedicated simple allow policy.
+
+Set these **runtime configuration** keys (not tracked source):
+
+| Key | Value |
+| --- | --- |
+| `CLOUDFLARE_FRIENDS_RECONCILE_ENABLED` | `true` to opt in (default `false`) |
+| `CLOUDFLARE_ACCOUNT_ID` | Account containing the Access apps |
+| `CLOUDFLARE_FRIENDS_POLICY_ID` | Exact existing reusable `Friends` policy ID |
+| `CLOUDFLARE_FRIENDS_APP_IDS` | Comma-separated exact allowed Access app IDs; each must attach the Friends policy |
+| `CLOUDFLARE_FRIENDS_PINNED_EMAILS` | Comma-separated owner/pinned email addresses; at least one required |
+| `CLOUDFLARE_FRIENDS_HOOK_SECRET_FILE` | Private (0600) file containing a random secret of at least 32 bytes |
+| `CLOUDFLARE_FRIENDS_API_TOKEN_FILE` | Private (0600) Cloudflare token file; defaults to managed state `cloudflare-api-token` |
+
+A trusted caller writes a JSON snapshot file containing **exactly** `timestamp` (Unix seconds), `nonce` (unique 16–128-character alphanumeric/underscore/hyphen token), `complete: true`, and `emails` (complete list of validated Friends email addresses). It computes the lowercase hexadecimal HMAC-SHA256 of the **exact file bytes** with the hook secret and invokes:
+
+```text
+stackarr cloudflare friends-reconcile /path/to/snapshot.json <hex-hmac-sha256>
+```
+
+Keep both the snapshot and hook secret private; do not expose this command directly to an unauthenticated HTTP endpoint. The signature is checked in constant time, a five-minute timestamp window and persistent nonce journal prevent replay, and a state lock prevents concurrent updates. Partial/error snapshots (`complete` absent/false), malformed emails, stale signatures, changed policy/app bindings, incomplete inventory, and remote drift fail closed. Only emails recorded as previously synced can be removed by a later complete snapshot; pre-existing remote entries and pinned owner emails are retained. A verified Cloudflare readback precedes journal advancement. If a provider update succeeds but verification or journaling fails, stop and review the remote policy and state journal before retrying: no unattended recovery or deletion is attempted. State is stored under `STATE_ROOT/friends-access-reconcile.json` and should be included with normal state backups.
+
+**Integration limitation:** Pulsarr's `user.created` may be useful as an external signal to a trusted orchestrator, but it cannot establish a complete current Friends list or removals by itself. A trustworthy external source and explicit invocation are still required. No native automatic Plex-side change detection is claimed.

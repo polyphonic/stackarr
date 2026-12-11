@@ -48,8 +48,10 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
   const access = typeof body.access === 'boolean' ? body.access : true;
   const state = getCloudflareRoutesAction();
   const otherRoutes = state.routes.filter((route) => route.service !== target);
+  const previous = state.routes.find((route) => route.service === target && route.hostname === hostname);
+  const policy_id = typeof body.policy_id === 'string' ? body.policy_id : previous?.policy_id;
   const routes: CloudflareTunnelRoute[] = hostname
-    ? [...otherRoutes, { hostname, service: target, access }]
+    ? [...otherRoutes, { hostname, service: target, access, ...(policy_id ? { policy_id } : {}) }]
     : otherRoutes;
   const result = updateCloudflareRoutesAction({ routes });
 

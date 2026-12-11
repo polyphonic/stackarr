@@ -31,6 +31,7 @@ type CloudflareRoute = {
   hostname: string;
   service: string;
   access?: boolean;
+  policy_id?: string;
 };
 
 type SelectOption = string | { value: string; label: string };
@@ -709,7 +710,8 @@ export function SettingsEditor({ section, env, settings }: Props) {
       .map((route) => ({
         hostname: normalizeHostname(route.hostname),
         service: route.service || 'pulsarr',
-        access: route.access ?? defaultCloudflareRouteAccess(route.service)
+        access: route.access ?? defaultCloudflareRouteAccess(route.service),
+        ...(route.policy_id ? { policy_id: route.policy_id } : {})
       }))
       .filter((route) => route.hostname || route.service);
 
@@ -2236,7 +2238,8 @@ function parseCloudflareRoutes(value: string): CloudflareRoute[] {
       .map((item) => ({
         hostname: normalizeHostname(String(item?.hostname ?? '')),
         service: String(item?.service ?? 'pulsarr').toLowerCase(),
-        access: parseCloudflareRouteAccess(item?.access, String(item?.service ?? 'pulsarr'))
+        access: parseCloudflareRouteAccess(item?.access, String(item?.service ?? 'pulsarr')),
+        policy_id: typeof item?.policy_id === 'string' ? item.policy_id : undefined
       }))
       .filter((route) => route.hostname || route.service);
   } catch {
