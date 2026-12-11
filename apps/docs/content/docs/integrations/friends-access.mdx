@@ -1,3 +1,8 @@
+---
+title: Friends Access
+description: Reconcile a reusable Cloudflare Access Friends policy from a signed complete email snapshot.
+---
+
 # Optional Friends Access reconciliation (manual signed snapshot)
 
 **Off by default.** This is not automatic Plex membership synchronization. [Plex's documented webhooks](https://support.plex.tv/articles/115002267687-webhooks) cover library, playback, device and server events, not friend additions/removals. [Pulsarr native webhooks](https://jamcalli.github.io/Pulsarr/docs/notifications/native-webhooks) list `user.created` but not a corresponding removal or authoritative complete-membership event. Its watchlist events are not membership events. [Tautulli notification agents](https://docs.tautulli.com/using-tautulli/notification-agents-guide) cover playback, library and device activity, not reliable friend membership transitions. Do not attach a watchlist/playback webhook to this command and call it a Friends sync. An external trusted operator/integration must supply a **complete, validated** email snapshot on each explicit invocation. This feature never reads Plex credentials, polls, schedules a cron job, or alters Plex membership.
