@@ -511,6 +511,12 @@ export const managedEnvDefaults: StackarrEnv = {
   CLOUDFLARE_ACCESS_ENABLED: 'false',
   CLOUDFLARE_ACCESS_ALLOWED_EMAILS: '',
   CLOUDFLARE_ACCESS_SESSION_DURATION: '720h',
+  CLOUDFLARE_FRIENDS_RECONCILE_ENABLED: 'false',
+  CLOUDFLARE_FRIENDS_POLICY_ID: '',
+  CLOUDFLARE_FRIENDS_APP_IDS: '',
+  CLOUDFLARE_FRIENDS_PINNED_EMAILS: '',
+  CLOUDFLARE_FRIENDS_HOOK_SECRET_FILE: '',
+  CLOUDFLARE_FRIENDS_API_TOKEN_FILE: '',
   SEERR_ORIGIN_URL: 'http://127.0.0.1:5055'
 };
 
@@ -558,7 +564,21 @@ export function readEnv(): StackarrEnv {
 }
 
 export function writeEnvConfig(next: StackarrEnv): StackarrEnv {
-  const merged = mergeEditableEnv(readEnv(), next);
+  const current = readEnv();
+  const merged = mergeEditableEnv(current, next);
+  // Only a URL matching the pre-write credentials is ours to rotate. An
+  // already-inconsistent stored URL has no reliable provenance; leave it alone.
+  if (
+    current.ENABLE_TRACEARR === 'true' &&
+    isManagedTracearrPostgresUrl(current.TRACEARR_DATABASE_URL, current) &&
+    (!next.TRACEARR_DATABASE_URL || next.TRACEARR_DATABASE_URL === current.TRACEARR_DATABASE_URL)
+  ) {
+    merged.TRACEARR_DATABASE_URL = buildPostgresUrl(
+      merged.TRACEARR_POSTGRES_USER || 'tracearr',
+      merged.TRACEARR_POSTGRES_PASSWORD || merged.TRACEARR_DB_PASSWORD,
+      merged.TRACEARR_POSTGRES_DATABASE || 'tracearr'
+    );
+  }
   validatePostgresBackupConfig(merged);
   if (merged.ROMM_WEB_SERVER_CONCURRENCY && !/^(?:[1-9]|1[0-6])$/.test(merged.ROMM_WEB_SERVER_CONCURRENCY)) {
     throw new Error('ROMM_WEB_SERVER_CONCURRENCY must be an integer from 1 to 16 or empty.');
@@ -924,11 +944,13 @@ function applyTracearrSecretDefaults(env: StackarrEnv, databasePassword: string)
 
   env.TRACEARR_DB_PASSWORD = env.TRACEARR_DB_PASSWORD || databasePassword || nodeCrypto.randomBytes(24).toString('hex');
   env.TRACEARR_POSTGRES_PASSWORD = env.TRACEARR_POSTGRES_PASSWORD || env.TRACEARR_DB_PASSWORD;
-  env.TRACEARR_DATABASE_URL = buildPostgresUrl(
-    env.TRACEARR_POSTGRES_USER || 'tracearr',
-    env.TRACEARR_POSTGRES_PASSWORD,
-    env.TRACEARR_POSTGRES_DATABASE || 'tracearr'
-  );
+  if (isManagedTracearrPostgresUrl(env.TRACEARR_DATABASE_URL, env)) {
+    env.TRACEARR_DATABASE_URL = buildPostgresUrl(
+      env.TRACEARR_POSTGRES_USER || 'tracearr',
+      env.TRACEARR_POSTGRES_PASSWORD,
+      env.TRACEARR_POSTGRES_DATABASE || 'tracearr'
+    );
+  }
   env.TRACEARR_JWT_SECRET = env.TRACEARR_JWT_SECRET || nodeCrypto.randomBytes(32).toString('hex');
   env.TRACEARR_COOKIE_SECRET = env.TRACEARR_COOKIE_SECRET || nodeCrypto.randomBytes(32).toString('hex');
   env.TRACEARR_ADMIN_USERNAME = env.TRACEARR_ADMIN_USERNAME || env.USERNAME || 'stackarr';
@@ -1009,6 +1031,26 @@ function isManagedBookOrbitPostgresUrl(value: string | undefined, env: StackarrE
       (!url.port || url.port === '5432') &&
       decodeURIComponent(url.username) === expectedUser &&
       database === expectedDatabase
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function isManagedTracearrPostgresUrl(value: string | undefined, env: StackarrEnv) {
+  if (!value) return true;
+
+  try {
+    const url = new URL(value);
+    return (
+      ['postgres:', 'postgresql:'].includes(url.protocol) &&
+      url.hostname === 'database' &&
+      (!url.port || url.port === '5432') &&
+      !url.search &&
+      !url.hash &&
+      decodeURIComponent(url.username) === (env.TRACEARR_POSTGRES_USER || 'tracearr') &&
+      decodeURIComponent(url.password) === (env.TRACEARR_POSTGRES_PASSWORD || env.TRACEARR_DB_PASSWORD) &&
+      decodeURIComponent(url.pathname.replace(/^\//, '')) === (env.TRACEARR_POSTGRES_DATABASE || 'tracearr')
     );
   } catch {
     return false;

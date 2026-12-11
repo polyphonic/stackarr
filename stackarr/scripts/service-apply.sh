@@ -104,6 +104,7 @@ apply_service_runtime() {
         profile="$(runtime_service_profile "$service")"
 
         if ! runtime_service_enabled "$service"; then
+            prune_disabled_service_cloudflare_route "$service"
             stackarr_compose --profile "$profile" rm -f -s "$service" >/dev/null 2>&1 || true
             if [[ "$service" == "youtarr" ]]; then
                 stackarr_compose --profile youtarr rm -f -s youtarr-db >/dev/null 2>&1 || true

@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Public backup policy and scheduling contracts; no database/network needed."""
 import importlib.util
+from contextlib import contextmanager
 from pathlib import Path
 import json
 import fcntl
+import os
+import sys
 import tempfile
+import types
 import unittest
 from datetime import datetime, timezone, timedelta
-from unittest.mock import patch
+from unittest.mock import MagicMock, Mock, patch
 import uuid
 
 
@@ -80,6 +84,118 @@ class PolicyTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(backup.BackupError) as caught:
                 backup.validate_manifest(dict(manifest, **change))
             self.assertEqual(str(caught.exception), 'Remote recovery manifest is invalid.')
+
+class TargetReadinessTests(unittest.TestCase):
+    class OperationalError(Exception):
+        pass
+
+    def test_neon_timeout_retries_with_bounded_backoff_and_restores_environment(self):
+        failure = self.OperationalError('timeout expired: private diagnostic')
+        connection = Mock()
+        attempts = iter([failure, self.OperationalError('compute is starting'), connection])
+        def next_connection(**_kwargs):
+            value = next(attempts)
+            if isinstance(value, Exception):
+                raise value
+            return value
+
+        connect = Mock(side_effect=next_connection)
+        driver = types.SimpleNamespace(connect=connect, OperationalError=self.OperationalError)
+        with patch.dict(sys.modules, {'psycopg2': driver}), patch.object(backup.time, 'sleep') as sleep:
+            with patch.dict(os.environ, {'PGHOST': 'ignored'}):
+                with backup.target('postgresql://fixture:password@region.neon.tech/recovery') as result:
+                    self.assertIs(result, connection)
+                    self.assertNotIn('PGHOST', os.environ)
+                self.assertEqual(os.environ['PGHOST'], 'ignored')
+        self.assertEqual(connect.call_count, 3)
+        self.assertEqual([call.kwargs['host'] for call in connect.call_args_list], ['region.neon.tech'] * 3)
+        sleep.assert_any_call(5)
+        sleep.assert_any_call(10)
+        self.assertEqual(sleep.call_count, 2)
+        connection.close.assert_called_once()
+
+    def test_non_neon_and_nontransient_fail_without_retry_or_secret_output(self):
+        for host, message in [('backup.example', 'timeout expired'),
+                              ('evilneon.tech', 'compute is starting'),
+                              ('region.neon.tech.evil.example', 'timed out'),
+                              ('region.neon.tech', 'authentication failed')]:
+            with self.subTest(host=host, message=message):
+                driver = types.SimpleNamespace(connect=Mock(side_effect=self.OperationalError(message + ' private')),
+                                               OperationalError=self.OperationalError)
+                with patch.dict(sys.modules, {'psycopg2': driver}), patch.object(backup.time, 'sleep') as sleep:
+                    with patch.dict(os.environ, {'PGHOST': 'ignored'}):
+                        with self.assertRaises(self.OperationalError):
+                            with backup.target(f'postgresql://fixture:password@{host}/recovery'):
+                                pass
+                        self.assertEqual(os.environ['PGHOST'], 'ignored')
+                driver.connect.assert_called_once()
+                sleep.assert_not_called()
+
+    def test_neon_transient_exhaustion_has_no_unbounded_retry(self):
+        driver = types.SimpleNamespace(connect=Mock(side_effect=self.OperationalError('is starting up')),
+                                       OperationalError=self.OperationalError)
+        with patch.dict(sys.modules, {'psycopg2': driver}), patch.object(backup.time, 'sleep') as sleep:
+            with self.assertRaises(self.OperationalError):
+                with backup.target('postgresql://fixture:password@region.neon.tech/recovery'):
+                    pass
+        self.assertEqual(driver.connect.call_count, 3)
+        self.assertEqual([call.args for call in sleep.call_args_list], [(5,), (10,)])
+
+    def test_neon_readiness_precedes_inventory_but_other_hosts_keep_original_order(self):
+        for host, expected in [('region.neon.tech', ['connect', 'select', 'rollback', 'inventory', 'preflight']),
+                               ('backup.example', ['inventory', 'connect', 'preflight'])]:
+            with self.subTest(host=host), tempfile.TemporaryDirectory() as root:
+                events = []
+                connection = MagicMock()
+                cursor = connection.cursor.return_value.__enter__.return_value
+                cursor.execute.side_effect = lambda sql: events.append('select')
+                connection.rollback.side_effect = lambda: events.append('rollback')
+                inventory = {'databases': [{'name': 'fixture', 'schemas': [], 'extensions': []}]}
+                source = Mock()
+                source.inventory.side_effect = lambda: events.append('inventory') or inventory
+
+                @contextmanager
+                def fake_target(raw):
+                    events.append('connect')
+                    yield connection
+
+                def fake_preflight(conn, data):
+                    self.assertIs(conn, connection)
+                    self.assertIs(data, inventory)
+                    events.append('preflight')
+                    return {}
+
+                env = {'STATE_ROOT': str(Path(root).resolve()), 'STACKARR_PG_BACKUP_SOURCE_CONTAINER': 'fixture',
+                       'STACKARR_PG_BACKUP_URL': f'postgresql://fixture:password@{host}/recovery'}
+                with patch.dict(os.environ, env, clear=True), patch.object(sys, 'argv', ['postgres-backup.py', 'test']), \
+                     patch.object(backup, 'Source', return_value=source), patch.object(backup, 'target', fake_target), \
+                     patch.object(backup, 'preflight', fake_preflight), patch('builtins.print'):
+                    backup.main()
+                self.assertEqual(events, expected)
+                self.assertEqual(cursor.execute.call_count, 1 if host.endswith('.neon.tech') else 0)
+                self.assertEqual(connection.rollback.call_count, 1 if host.endswith('.neon.tech') else 0)
+
+    def test_readiness_failure_does_not_inventory_source_or_echo_driver_detail(self):
+        with tempfile.TemporaryDirectory() as root:
+            source = Mock()
+            secret = 'private-driver-detail'
+            driver = types.SimpleNamespace(connect=Mock(side_effect=self.OperationalError('timeout expired ' + secret)),
+                                           OperationalError=self.OperationalError)
+            env = {'STATE_ROOT': str(Path(root).resolve()), 'STACKARR_PG_BACKUP_SOURCE_CONTAINER': 'fixture',
+                   'STACKARR_PG_BACKUP_URL': 'postgresql://fixture:password@region.neon.tech/recovery'}
+            with patch.dict(os.environ, env, clear=True), patch.dict(sys.modules, {'psycopg2': driver}), \
+                 patch.object(sys, 'argv', ['postgres-backup.py', 'test']), patch.object(backup, 'Source', return_value=source), \
+                 patch.object(backup.time, 'sleep'):
+                with self.assertRaises(backup.BackupError) as caught:
+                    backup.main()
+            source.inventory.assert_not_called()
+            self.assertEqual(driver.connect.call_count, 3)
+            status = json.loads((Path(root) / 'postgres-backup' / 'status.json').read_text())
+            self.assertEqual(status['state'], 'failed')
+            self.assertEqual(status['lastError'], str(caught.exception))
+            self.assertNotIn(secret, json.dumps(status))
+            self.assertNotIn('password', json.dumps(status))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -71,6 +71,11 @@ def target_parameters(raw):
         raise BackupError('Invalid target URL; use a direct PostgreSQL URL with verified TLS.') from None
 
 
+def is_neon_host(host):
+    """Limit cold-compute retries to the verified provider domain."""
+    return host.lower().endswith('.neon.tech')
+
+
 def target_identity(env):
     raw = env.get('STACKARR_PG_BACKUP_URL')
     if not raw:
@@ -317,7 +322,16 @@ def target(raw):
         del os.environ[k]
     connection = None
     try:
-        connection = psycopg2.connect(**params)
+        for attempt in range(3 if is_neon_host(params['host']) else 1):
+            try:
+                connection = psycopg2.connect(**params)
+                break
+            except psycopg2.OperationalError as exc:
+                transient = any(text in str(exc).lower() for text in
+                                ('timeout expired', 'timed out', 'is starting up', 'compute is starting'))
+                if not transient or attempt == 2 or not is_neon_host(params['host']):
+                    raise
+                time.sleep(5 * (attempt + 1))
         yield connection
     finally:
         if connection:
@@ -582,8 +596,16 @@ def main():
                         shutil.rmtree(stage)
                 return
             source = Source(env)
-            inventory = source.inventory()
+            neon = is_neon_host(target_parameters(raw)['host'])
+            inventory = None if neon else source.inventory()
             with target(raw) as connection:
+                if neon:
+                    with connection.cursor() as cur:
+                        cur.execute('SELECT 1')
+                    connection.rollback()  # End readiness transaction before source inventory.
+                    inventory = source.inventory()
+                if inventory is None:
+                    raise BackupError('Source inventory unavailable.')
                 capabilities = preflight(connection, inventory)
             coverage = [dict(name=d['name'], schema=', '.join(d['schemas']), extensions=[e['name'] + '@' + e['version'] for e in d['extensions']]) for d in inventory['databases']]
             if args.operation == 'test':

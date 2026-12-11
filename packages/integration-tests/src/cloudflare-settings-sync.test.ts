@@ -25,10 +25,12 @@ test('Cloudflare settings sync recovers credentials and hydrates managed and ext
       CLOUDFLARE_ZONE_ID: '',
       CLOUDFLARED_TUNNEL_ID: '',
       CLOUDFLARED_TUNNEL_NAME: 'stackarr',
-      CLOUDFLARE_TUNNEL_ROUTES: '',
       CLOUDFLARE_ACCESS_ENABLED: 'false',
       CLOUDFLARE_ACCESS_ALLOWED_EMAILS: '',
-      CLOUDFLARE_ACCESS_SESSION_DURATION: '720h'
+      CLOUDFLARE_ACCESS_SESSION_DURATION: '720h',
+      CLOUDFLARE_TUNNEL_ROUTES: JSON.stringify([
+        { hostname: 'stack.example.com', service: 'stackarr', access: true, policy_id: 'owner-policy' }
+      ])
     } as StackarrEnv;
     const dependencies: CloudflareSyncDependencies = {
       readEnv: () => env,
@@ -50,7 +52,7 @@ test('Cloudflare settings sync recovers credentials and hydrates managed and ext
     assert.equal(writes[0]?.CLOUDFLARE_ACCESS_ALLOWED_EMAILS, 'member@example.com,second@example.com');
     assert.equal(writes[0]?.CLOUDFLARE_ACCESS_SESSION_DURATION, '720h');
     assert.deepEqual(JSON.parse(writes[0]?.CLOUDFLARE_TUNNEL_ROUTES ?? '[]'), [
-      { hostname: 'stack.example.com', service: 'stackarr', access: true },
+      { hostname: 'stack.example.com', service: 'stackarr', access: true, policy_id: 'owner-policy' },
       { hostname: 'photos.example.com', service: 'immich', access: false },
       { hostname: 'movies.example.com', service: 'radarr', access: false }
     ]);
