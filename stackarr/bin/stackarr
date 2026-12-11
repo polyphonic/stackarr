@@ -155,6 +155,15 @@ case "$cmd" in
         ;;
     cloudflare)
         shift || true
+        if [[ "${1:-}" == friends-reconcile ]]; then
+            shift
+            load_env
+            export STATE_ROOT CLOUDFLARE_ACCOUNT_ID
+            export CLOUDFLARE_FRIENDS_RECONCILE_ENABLED CLOUDFLARE_FRIENDS_POLICY_ID
+            export CLOUDFLARE_FRIENDS_APP_IDS CLOUDFLARE_FRIENDS_PINNED_EMAILS
+            export CLOUDFLARE_FRIENDS_HOOK_SECRET_FILE CLOUDFLARE_FRIENDS_API_TOKEN_FILE
+            exec python3 "$ROOT_DIR/scripts/friends_access_reconcile.py" "$@"
+        fi
         exec "$ROOT_DIR/scripts/cloudflare.sh" "$@"
         ;;
     warp)

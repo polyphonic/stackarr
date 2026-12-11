@@ -640,7 +640,7 @@ test('Cloudflare email allowlist action appends one address and queues publishin
   }
 });
 
-test('Cloudflare route installer protects Access routes before publishing hostnames', async () => {
+test('Cloudflare route installer preserves existing Access bindings and protects new routes before publish', async () => {
   const script = await readFile(path.join(repoRoot, 'stackarr/scripts/cloudflare.sh'), 'utf8');
   const accessIndex = script.indexOf('ensure_cloudflare_access_application "$effective_api_token"');
   const publishIndex = script.indexOf('ensure_cloudflare_public_hostname "$effective_api_token"');
@@ -652,8 +652,9 @@ test('Cloudflare route installer protects Access routes before publishing hostna
   assert.match(script, /\/accounts\/\$account_id\/access\/apps/);
   assert.match(script, /\/accounts\/\$account_id\/access\/policies/);
   assert.match(script, /body\["policies"\] = \[\{"id": reusable_policy_id\}\]/);
-  assert.match(script, /cloudflare_api_request "PUT" "\/accounts\/\$account_id\/access\/apps\/\$app_id"/);
-  assert.match(script, /cloudflare_api_request "PUT" "\/accounts\/\$account_id\/access\/policies\/\$policy_id"/);
+  assert.match(script, /New protected route \$hostname needs an explicit policy_id/);
+  assert.match(script, /Preserved existing Cloudflare Access app and policies/);
+  assert.match(script, /assert_no_cloudflare_access_app_for_public_route/);
   assert.ok(accessIndex > -1, 'Access app creation should be wired into install');
   assert.ok(publishIndex > -1, 'Public hostname creation should still be wired into install');
   assert.ok(accessIndex < publishIndex, 'Access app should be created before the public hostname is published');
@@ -924,7 +925,7 @@ test('Cleanuparr credential sync updates its single local owner and revokes sess
   }
 });
 
-test('saved secret fields expose only a middle-truncated preview', async () => {
+test('saved secret values stay redacted in API data and editor indicates preservation without showing preview', async () => {
   const { redactEnv } = await import('../../core/src/env.ts');
   const safe = redactEnv({
     ROMM_IGDB_CLIENT_SECRET: 'abcdefghijklmnop',
@@ -936,7 +937,9 @@ test('saved secret fields expose only a middle-truncated preview', async () => {
   assert.equal(safe.ROMM_IGDB_CLIENT_SECRET, 'abcdef...mnop');
   assert.equal(safe.MOBYGAMES_API_KEY, 'to...23');
   assert.equal(safe.TRACEARR_CLAIM_CODE, 'a...c');
-  assert.match(directory, /placeholder=\{savedPreview\}/);
+  assert.match(directory, /hasSavedSecret=\{Boolean\(field\.secret && field\.value\)\}/);
+  assert.match(directory, /Saved value exists\. Leave blank to keep it unchanged\./);
+  assert.doesNotMatch(directory, /placeholder=\{savedPreview\}/);
   assert.doesNotMatch(directory, /placeholder=\{saved \? 'Saved'/);
 });
 
