@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.3.0-alpha.27](https://github.com/polyphonic/stackarr/compare/v0.3.0-alpha.26...v0.3.0-alpha.27) (2026-12-11)
+
+
+### Added
+
+* **images:** add read-only exact-tag registry resolver ([3a0616f](https://github.com/polyphonic/stackarr/commit/3a0616f9c45a6f0b17055a76ffbebfca1ffab085))
+* **warp:** run the official VPN with retained device enrollment ([54bda4e](https://github.com/polyphonic/stackarr/commit/54bda4e486d2b9622fb7a4f474a2986eefd5e55c))
+* **warp:** use the official Cloudflare VPN image ([9f6d110](https://github.com/polyphonic/stackarr/commit/9f6d1107d6c80d76a11f2b962bf34682ca4c637d))
+
+
+### Fixed
+
+* bound Neon backup target readiness retries ([9884dd3](https://github.com/polyphonic/stackarr/commit/9884dd3ba7c1e8a7603a0cc704c3af3ee75c7405))
+* **cloudflare:** journal owned routes and preserve access policy bindings ([af9451c](https://github.com/polyphonic/stackarr/commit/af9451c06edbfbee0d42b933f036caea102deb6a))
+* **dashboard:** report Docker status and preserve masked credentials ([fd31d2e](https://github.com/polyphonic/stackarr/commit/fd31d2e8b2c0f9baad7fb645c7c8a151ec30a124))
+* **host-helper:** isolate audio budget source transform ([26a1551](https://github.com/polyphonic/stackarr/commit/26a155151832232a6fa32e6b737ee2c0d76d5466))
+* **release:** integrate backup readiness and read-only image resolution ([36dd467](https://github.com/polyphonic/stackarr/commit/36dd467ca433271c5b38b8bc5fd3f4dc426da86a))
+* **release:** integrate reviewed startup and dashboard fixes ([38398a9](https://github.com/polyphonic/stackarr/commit/38398a98a58cfffe2db5c524746ebc0ee350e42e))
+* **release:** integrate reviewed Tracearr database fix ([a66c1e1](https://github.com/polyphonic/stackarr/commit/a66c1e12d6c124a91a0cde1c19a8c47282b23a2c))
+* **startup:** install login probe as executable ([1eb2253](https://github.com/polyphonic/stackarr/commit/1eb2253afdf064dd4d9d3be4e0b9df14604cc343))
+* **startup:** wait for storage and preserve stopped services at login ([12686cd](https://github.com/polyphonic/stackarr/commit/12686cdbc2f56632fc165e0801d5ecb94a3aab94))
+* **telemetry:** patch Upstash SDKs and isolate preview keys ([d5ea6aa](https://github.com/polyphonic/stackarr/commit/d5ea6aab68791b9fb6088c56ef56effd90014224))
+* **telemetry:** patch Upstash SDKs and isolate preview keys ([1cadc28](https://github.com/polyphonic/stackarr/commit/1cadc281b52cf1a4d41027fdf9346ce240326d6f))
+* **tracearr:** preserve custom database URLs ([1c2cf39](https://github.com/polyphonic/stackarr/commit/1c2cf399d0b99505950b47b7e313c4598c1330d0))
+
+
+### Documentation
+
+* **friends-access:** add required MDX frontmatter ([3b39914](https://github.com/polyphonic/stackarr/commit/3b39914c304e251902f6cc85ab83980158975029))
+* **warp:** distinguish the standalone VPN from P2P protection ([faf3aa6](https://github.com/polyphonic/stackarr/commit/faf3aa6c551be7a6de32776402167d24e598995c))
+
+
+### Changed
+
+* **romm:** use native desktop library folders ([e4e887d](https://github.com/polyphonic/stackarr/commit/e4e887df42514ea8ad1fdbae456cb087b6ca2afd))
+* **romm:** use native desktop library folders ([f1f7226](https://github.com/polyphonic/stackarr/commit/f1f7226dc1da32f6c44c5975fcf28ea757a1964c))
+
+
+### Continuous integration
+
+* **release:** recover publication from an existing release tag ([206e92b](https://github.com/polyphonic/stackarr/commit/206e92b77de3d11e494d84e9a9022680e21dc1c8))
+* **release:** recover publication from an existing release tag ([48dfa44](https://github.com/polyphonic/stackarr/commit/48dfa442c6913d7d065720f9064766b922fbea90))
+
 ## [0.3.0-alpha.26](https://github.com/polyphonic/stackarr/compare/v0.3.0-alpha.25...v0.3.0-alpha.26) (2026-11-08)
 
 
