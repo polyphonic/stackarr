@@ -16,6 +16,106 @@ LAUNCH_DOMAIN="gui/$(id -u)"
 LAUNCH_LABEL="com.stackarr.cloudflared"
 TOKEN_FILE="$STATE_ROOT/cloudflared-token"
 API_TOKEN_FILE="$STATE_ROOT/cloudflare-api-token"
+OWNERSHIP_JOURNAL="$STATE_ROOT/cloudflare-route-ownership.json"
+
+# Serialize the entire remote read/modify/write sequence, not just journal IO.
+if [[ "${STACKARR_CLOUDFLARE_LOCKED:-}" != 1 && "$ACTION" != help ]]; then
+    ensure_dir "$STATE_ROOT"
+    exec python3 "$ROOT_DIR/scripts/cloudflare_route_ownership.py" lock \
+        "$STATE_ROOT/cloudflare-route-ownership.lock" "$0" "$ACTION" "$@"
+fi
+
+reconcile_cloudflare_owned_routes() {
+    local token="$1" routes_json="$2"
+    python3 - "$routes_json" <<'PY' || fail "Invalid Cloudflare route configuration; refusing remote cleanup"
+import json, sys
+routes = json.loads(sys.argv[1])
+if not isinstance(routes, list) or any(not isinstance(item, dict) or not item.get('hostname') or not item.get('service') for item in routes):
+    raise ValueError('Expected complete routes')
+PY
+    CLOUDFLARE_API_TOKEN="$token" python3 "$ROOT_DIR/scripts/cloudflare_route_ownership.py" \
+        reconcile "$OWNERSHIP_JOURNAL" "$routes_json" || fail "Cloudflare route cleanup is incomplete; inspect $OWNERSHIP_JOURNAL and retry"
+}
+
+preflight_cloudflare_owned_route() {
+    local token="$1" account="$2" tunnel="$3" zone="$4" hostname="$5" target="$6"
+    CLOUDFLARE_API_TOKEN="$token" python3 "$ROOT_DIR/scripts/cloudflare_route_ownership.py" \
+        preflight "$OWNERSHIP_JOURNAL" "$account" "$tunnel" "$zone" "$hostname" "$target" \
+        || fail "Refusing to replace an external or changed Cloudflare route for $hostname"
+}
+
+record_cloudflare_ingress() {
+    local token="$1" account="$2" tunnel="$3" zone="$4" hostname="$5" target="$6"
+    CLOUDFLARE_API_TOKEN="$token" python3 "$ROOT_DIR/scripts/cloudflare_route_ownership.py" \
+        record_ingress "$OWNERSHIP_JOURNAL" "$account" "$tunnel" "$zone" "$hostname" "$target" \
+        || fail "Could not journal published ingress for $hostname"
+}
+
+record_cloudflare_created_access_app() {
+    local token="$1" account="$2" tunnel="$3" zone="$4" hostname="$5" app_id="$6"
+    [[ -n "$app_id" ]] || return 0
+    CLOUDFLARE_API_TOKEN="$token" python3 "$ROOT_DIR/scripts/cloudflare_route_ownership.py" \
+        record_app "$OWNERSHIP_JOURNAL" "$account" "$tunnel" "$zone" "$hostname" "$app_id" \
+        || fail "Could not journal newly created Access app for $hostname"
+}
+
+record_cloudflare_dns() {
+    local token="$1" account="$2" tunnel="$3" zone="$4" hostname="$5" dns_id="$6" created="${7:-false}"
+    CLOUDFLARE_API_TOKEN="$token" python3 "$ROOT_DIR/scripts/cloudflare_route_ownership.py" \
+        record_dns "$OWNERSHIP_JOURNAL" "$account" "$tunnel" "$zone" "$hostname" "$dns_id" "$created" \
+        || fail "Could not journal DNS identity for $hostname"
+}
+
+prune_disabled_cloudflare_routes() {
+    local service="$1" token routes_json
+    # No cloudflared executable is needed: the host CLI uses the API directly.
+    # Do not drop configured external routes or claim a disabled service was
+    # fully unpublished when its ownership cannot be proven.
+    routes_json="$(python3 - "$service" "${CLOUDFLARE_TUNNEL_ROUTES:-}" "$OWNERSHIP_JOURNAL" <<'PY'
+import json, pathlib, sys
+service, raw, filename = sys.argv[1:]
+try:
+    routes = json.loads(raw) if raw else []
+    journal = json.loads(pathlib.Path(filename).read_text()) if pathlib.Path(filename).exists() else []
+    if not isinstance(routes, list) or not isinstance(journal, list):
+        raise ValueError('invalid route or ownership list')
+    aliases = {'movies': 'radarr', 'tv': 'sonarr', 'tinymediamanager': 'tinymm'}
+    target = aliases.get(service, service)
+    removed = [r for r in routes if isinstance(r, dict) and r.get('service') == target]
+    if any(not isinstance(r, dict) or not r.get('hostname') or not r.get('service') for r in routes):
+        raise ValueError('invalid route entry')
+    for route in removed:
+        if not any(e.get('hostname') == route.get('hostname') for e in journal):
+            raise ValueError('route for disabled service is not journaled; manual review required')
+    print(json.dumps([r for r in routes if r not in removed], separators=(',', ':')) if removed else '')
+except (ValueError, KeyError, TypeError) as error:
+    raise SystemExit(f'Cannot prune Cloudflare route for {service}: {error}')
+PY
+)" || fail "Cloudflare route cleanup held for disabled $service"
+    [[ -n "$routes_json" ]] || return 0
+    token="$(read_cloudflare_api_token || true)"
+    [[ -n "$token" ]] || fail "Cloudflare API token required to unpublish disabled $service; route remains configured"
+    reconcile_cloudflare_owned_routes "$token" "$routes_json"
+    set_env_value "CLOUDFLARE_TUNNEL_ROUTES" "$routes_json"
+    load_env
+    write_compose_env_file
+    ok "Removed owned Cloudflare routes for disabled $service"
+}
+
+assert_no_cloudflare_access_app_for_public_route() {
+    local token="$1" account="$2" hostname="$3" record status=0
+    record="$(find_cloudflare_access_app_record "$token" "$account" "$hostname")" || status=$?
+    [[ "$status" -ne 2 ]] || fail "Could not inspect Access application for $hostname"
+    [[ -z "$record" ]] || fail "Access application exists for $hostname; refusing public toggle. Remove the gate through a separately approved migration."
+}
+
+record_cloudflare_owned_route() {
+    local token="$1" account="$2" tunnel="$3" zone="$4" hostname="$5" target="$6" app_id="${7:-}"
+    CLOUDFLARE_API_TOKEN="$token" python3 "$ROOT_DIR/scripts/cloudflare_route_ownership.py" \
+        record "$OWNERSHIP_JOURNAL" "$account" "$tunnel" "$zone" "$hostname" "$target" "$app_id" \
+        || fail "Could not record Cloudflare route ownership for $hostname; inspect remote state before retrying"
+}
+
 RUN_SCRIPT="$ROOT_DIR/scripts/cloudflare-run.sh"
 DEFAULT_METRICS_PORT="42183"
 DEFAULT_TUNNEL_NAME="stackarr"
@@ -133,6 +233,7 @@ usage() {
        stackarr cloudflare status
        stackarr cloudflare sync
        stackarr cloudflare routes apply
+       stackarr cloudflare routes prune-disabled <service>
        stackarr cloudflare rotate [--api-token <api-token>]
        stackarr cloudflare delete [--api-token <api-token>]
        stackarr cloudflare uninstall"
@@ -243,11 +344,11 @@ raw = os.environ.get("CLOUDFLARE_TUNNEL_ROUTES") or ""
 
 try:
     routes = json.loads(raw) if raw else []
-except Exception:
-    routes = []
+except (ValueError, TypeError) as error:
+    raise SystemExit(f'Invalid Cloudflare route JSON: {error}')
 
-if not isinstance(routes, list):
-    routes = []
+if not isinstance(routes, list) or any(not isinstance(route, dict) or not route.get('hostname') or not route.get('service') for route in routes):
+    raise SystemExit('Invalid Cloudflare route list')
 
 seen = set()
 for route in routes:
@@ -255,6 +356,7 @@ for route in routes:
         continue
     hostname = str(route.get("hostname") or "").strip().lower()
     service = str(route.get("service") or "pulsarr").strip().lower()
+    policy_id = str(route.get("policy_id") or "").strip()
     if hostname.startswith("https://"):
         hostname = hostname[8:]
     if hostname.startswith("http://"):
@@ -264,7 +366,7 @@ for route in routes:
         continue
     access = normalize_access(route.get("access"), service)
     seen.add(hostname)
-    print(f"{hostname}\t{service}\t{str(access).lower()}")
+    print(f"{hostname}\t{service}\t{str(access).lower()}\t{policy_id}")
 PY
 }
 
@@ -342,7 +444,10 @@ for line in pathlib.Path(sys.argv[1]).read_text().splitlines():
     parts = line.rstrip("\n").split("\t")
     if len(parts) >= 2 and parts[0] and parts[1]:
         access = normalize_access(parts[2] if len(parts) >= 3 else "", parts[1])
-        routes.append({"hostname": parts[0], "service": parts[1], "access": access})
+        route = {"hostname": parts[0], "service": parts[1], "access": access}
+        if len(parts) >= 4 and parts[3]:
+            route["policy_id"] = parts[3]
+        routes.append(route)
 print(json.dumps(routes, separators=(",", ":")))
 PY
 }
@@ -404,7 +509,7 @@ def service_from_url(value):
     port = str(parsed.port or (443 if parsed.scheme == "https" else 80))
     if host in {"127.0.0.1", "localhost", "::1", "host.docker.internal"}:
         return ports.get(port, "")
-    return ports.get(port, "")
+    return ""
 
 seen = set()
 for rule in ingress if isinstance(ingress, list) else []:
@@ -626,7 +731,7 @@ cloudflare_api_request() {
     local output_file="$3"
     local body="${4:-}"
     local api_token="$5"
-    local url="https://api.cloudflare.com/client/v4${path}"
+    local url="${STACKARR_CLOUDFLARE_API_BASE:-https://api.cloudflare.com/client/v4}${path}"
     local status
 
     if [[ -n "$body" ]]; then
@@ -1044,18 +1149,14 @@ path = pathlib.Path(sys.argv[1])
 hostname = sys.argv[2].lower()
 service_url = sys.argv[3]
 
-try:
-    payload = json.loads(path.read_text())
-except Exception:
-    payload = {}
-
-result = payload.get("result") if isinstance(payload, dict) else {}
-if not isinstance(result, dict):
-    result = {}
-config = result.get("config") if isinstance(result.get("config"), dict) else {}
+payload = json.loads(path.read_text())
+result = payload.get("result") if isinstance(payload, dict) else None
+if not isinstance(result, dict) or not isinstance(result.get("config"), dict):
+    raise SystemExit('Tunnel configuration unavailable')
+config = result["config"]
 ingress = config.get("ingress")
 if not isinstance(ingress, list):
-    ingress = []
+    raise SystemExit('Tunnel ingress unavailable')
 
 new_rule = {
     "hostname": hostname,
@@ -1063,27 +1164,26 @@ new_rule = {
     "originRequest": {}
 }
 
-filtered = []
-catchall = None
+# Preserve every unrelated rule and its order. Only the last hostname-less
+# fallback is an insertion point; an earlier one would shadow a new route.
+if any(not isinstance(rule, dict) for rule in ingress):
+    raise SystemExit('Unexpected ingress rule')
+matching = [index for index, rule in enumerate(ingress) if str(rule.get('hostname') or '').lower() == hostname]
+if len(matching) > 1:
+    raise SystemExit('Ambiguous hostname ingress')
+catchalls = [index for index, rule in enumerate(ingress) if 'hostname' not in rule]
+if len(catchalls) > 1 or (catchalls and catchalls[0] != len(ingress) - 1):
+    raise SystemExit('Nonterminal or ambiguous catchall ingress')
+filtered = list(ingress)
+if matching:
+    # An existing route was checked against the ownership journal by preflight.
+    filtered[matching[0]] = new_rule
+else:
+    filtered.insert(catchalls[0] if catchalls else len(filtered), new_rule)
+if not catchalls:
+    filtered.append({"service": "http_status:404"})
 
-for rule in ingress:
-    if not isinstance(rule, dict):
-        continue
-    rule_hostname = (rule.get("hostname") or "").lower()
-    if rule_hostname == hostname:
-        continue
-    if "hostname" not in rule:
-        catchall = rule
-        continue
-    filtered.append(rule)
-
-if catchall is None:
-    catchall = {"service": "http_status:404"}
-
-filtered.append(new_rule)
-filtered.append(catchall)
-
-print(json.dumps({"config": {"ingress": filtered}}, separators=(",", ":")))
+print(json.dumps({"config": {**config, "ingress": filtered}}, separators=(",", ":")))
 PY
 }
 
@@ -1092,6 +1192,7 @@ ensure_cloudflare_dns_record() {
     local zone_id="$2"
     local hostname="$3"
     local tunnel_id="$4"
+    local account_id="$5"
     local list_file patch_file record_id record_type record_name existing_count body
 
     list_file="$(mktemp)"
@@ -1174,12 +1275,8 @@ print(json.dumps({
 }, separators=(",", ":")))
 PY
 )"
-        if cloudflare_api_request "PATCH" "/zones/$zone_id/dns_records/$record_id" "$patch_file" "$body" "$api_token"; then
-            ok "Updated Cloudflare DNS record for $hostname"
-        else
-            rm -f "$list_file" "$patch_file"
-            fail "Could not update Cloudflare DNS record for $hostname"
-        fi
+        # Preflight proved the exact existing record; never overwrite its metadata.
+        record_cloudflare_dns "$api_token" "$account_id" "$tunnel_id" "$zone_id" "$hostname" "$record_id"
     else
         body="$(python3 - "$hostname" "$tunnel_id" <<'PY'
 import json
@@ -1197,6 +1294,13 @@ PY
 )"
         if cloudflare_api_request "POST" "/zones/$zone_id/dns_records" "$patch_file" "$body" "$api_token"; then
             ok "Created Cloudflare DNS record for $hostname"
+            record_id="$(python3 - "$patch_file" <<'PY'
+import json, pathlib, sys
+print((json.loads(pathlib.Path(sys.argv[1]).read_text()).get('result') or {}).get('id', ''))
+PY
+)"
+            [[ -n "$record_id" ]] || fail "Cloudflare DNS creation returned no ID; manual recovery required"
+            record_cloudflare_dns "$api_token" "$account_id" "$tunnel_id" "$zone_id" "$hostname" "$record_id" true
         else
             rm -f "$list_file" "$patch_file"
             fail "Could not create Cloudflare DNS record for $hostname"
@@ -1225,7 +1329,7 @@ ensure_cloudflare_public_hostname() {
         fail "Could not fetch Cloudflare tunnel configuration. Check that the API token has Cloudflare Tunnel Edit permission."
     }
 
-    payload="$(build_tunnel_config_payload "$config_file" "$hostname" "$service_url")"
+    payload="$(build_tunnel_config_payload "$config_file" "$hostname" "$service_url")" || fail "Invalid tunnel configuration; refusing to overwrite it"
 
     if cloudflare_api_request "PUT" "/accounts/$account_id/cfd_tunnel/$tunnel_id/configurations" "$update_file" "$payload" "$api_token"; then
         ok "Updated Cloudflare tunnel ingress for $hostname"
@@ -1234,7 +1338,8 @@ ensure_cloudflare_public_hostname() {
         fail "Could not update Cloudflare tunnel ingress for $hostname"
     fi
 
-    ensure_cloudflare_dns_record "$api_token" "$zone_id" "$hostname" "$tunnel_id"
+    record_cloudflare_ingress "$api_token" "$account_id" "$tunnel_id" "$zone_id" "$hostname" "$service_url"
+    ensure_cloudflare_dns_record "$api_token" "$zone_id" "$hostname" "$tunnel_id" "$account_id"
 
     rm -f "$config_file" "$update_file"
 }
@@ -1426,17 +1531,21 @@ find_cloudflare_access_app_record() {
     output_file="$(mktemp)"
     if ! cloudflare_api_request "GET" "/accounts/$account_id/access/apps?search=$hostname" "$output_file" "" "$api_token"; then
         rm -f "$output_file"
-        return 1
+        return 2
     fi
 
-    app_record="$(python3 - "$output_file" "$hostname" <<'PY'
+    if ! app_record="$(python3 - "$output_file" "$hostname" <<'PY'
 import json
 import pathlib
 import sys
 
 payload = json.loads(pathlib.Path(sys.argv[1]).read_text())
+apps = payload.get("result")
+info = payload.get("result_info")
+if not isinstance(apps, list) or (isinstance(info, dict) and info.get('total_pages', 1) != 1):
+    raise SystemExit('Incomplete Access application search')
 target = sys.argv[2].lower()
-for app in payload.get("result") or []:
+for app in apps:
     domains = []
     domain = app.get("domain")
     if domain:
@@ -1452,7 +1561,10 @@ for app in payload.get("result") or []:
         print(f"{app.get('id', '')}\t{app.get('name', '')}")
         break
 PY
-)"
+)"; then
+        rm -f "$output_file"
+        return 2
+    fi
     rm -f "$output_file"
 
     [[ -n "$app_record" ]] || return 1
@@ -1617,24 +1729,23 @@ ensure_cloudflare_access_application() {
     local route_service="$4"
     local otp_identity_provider_id="${5:-}"
     local reusable_policy_id="${6:-}"
-    local app_file body app_id
+    local app_file body app_id app_record lookup_status
 
     [[ -n "$api_token" && -n "$account_id" ]] || fail "Cloudflare Access setup needs an API token and account ID"
-    require_cloudflare_access_allowlist
-    [[ -n "$reusable_policy_id" ]] || fail "Cloudflare Access setup needs reusable policy '$DEFAULT_ACCESS_POLICY_NAME'"
-
     app_file="$(mktemp)"
-    body="$(build_cloudflare_access_app_body "$hostname" "$route_service" "$otp_identity_provider_id" "$reusable_policy_id")"
-    app_id="$(find_cloudflare_access_app_id "$api_token" "$account_id" "$hostname" || true)"
+    CLOUDFLARE_CREATED_APP_ID=""
+    lookup_status=0
+    app_record="$(find_cloudflare_access_app_record "$api_token" "$account_id" "$hostname")" || lookup_status=$?
+    [[ "$lookup_status" -ne 2 ]] || fail "Could not inspect Access applications for $hostname; refusing to create a duplicate"
+    IFS=$'\t' read -r app_id _ <<< "$app_record"
 
     if [[ -n "$app_id" ]]; then
-        if cloudflare_api_request "PUT" "/accounts/$account_id/access/apps/$app_id" "$app_file" "$body" "$api_token"; then
-            ok "Updated Cloudflare Access app for $hostname"
-        else
-            rm -f "$app_file"
-            fail "Could not update Cloudflare Access app for $hostname"
-        fi
+        # An attached application may have an owner-specific or manually edited
+        # policy. A route apply is not authority to replace its policy binding.
+        ok "Preserved existing Cloudflare Access app and policies for $hostname"
     else
+        [[ -n "$reusable_policy_id" ]] || fail "New protected route $hostname needs an explicit policy_id; existing apps keep their policies"
+        body="$(build_cloudflare_access_app_body "$hostname" "$route_service" "$otp_identity_provider_id" "$reusable_policy_id")"
         if cloudflare_api_request "POST" "/accounts/$account_id/access/apps" "$app_file" "$body" "$api_token"; then
             app_id="$(python3 - "$app_file" <<'PY'
 import json
@@ -1646,6 +1757,7 @@ print((payload.get("result") or {}).get("id", ""))
 PY
 )"
             ok "Created Cloudflare Access app for $hostname"
+            CLOUDFLARE_CREATED_APP_ID="$app_id"
         else
             rm -f "$app_file"
             fail "Could not create Cloudflare Access app for $hostname. Check that the API token includes Zero Trust Access application/policy edit permissions."
@@ -1654,8 +1766,7 @@ PY
 
     [[ -n "$app_id" ]] || fail "Cloudflare Access app for $hostname did not return an app ID"
 
-    delete_cloudflare_access_legacy_policy "$api_token" "$account_id" "$app_id" "$hostname"
-
+    # Legacy and reusable policies are never deleted by route reconciliation.
     rm -f "$app_file"
 }
 
@@ -1809,7 +1920,7 @@ print_dashboard_steps() {
         else
             echo "  Published application routes:"
         fi
-        while IFS=$'\t' read -r route_hostname route_service route_access; do
+        while IFS=$'\t' read -r route_hostname route_service route_access route_policy_id; do
             [[ -n "$route_hostname" && -n "$route_service" ]] || continue
             route_service_url="$(cloudflare_service_url "$route_service" || true)"
             if [[ "$route_access" == "true" ]]; then
@@ -1926,6 +2037,7 @@ install_cloudflare() {
         collect_cloudflare_routes > "$routes_file"
     fi
     routes_json="$(routes_to_json "$routes_file")"
+    reconcile_cloudflare_owned_routes "$effective_api_token" "$routes_json"
     route_count="$(grep -cve '^[[:space:]]*$' "$routes_file" || true)"
     access_route_count="$(cloudflare_access_route_count "$routes_file")"
     if [[ "$route_count" -gt 0 ]]; then
@@ -1934,7 +2046,6 @@ install_cloudflare() {
 
     if [[ "$route_count" -gt 0 && "$access_route_count" -gt 0 ]] && cloudflare_access_enabled; then
         [[ -n "$effective_api_token" ]] || fail "Cloudflare Access protection needs a Cloudflare API token so routes can be protected before they are published"
-        require_cloudflare_access_allowlist
     fi
 
     cloudflared_bin="$(install_managed_cloudflared)"
@@ -1982,11 +2093,8 @@ install_cloudflare() {
             access_idp_file="$(mktemp)"
             ensure_cloudflare_access_otp_identity_provider "$effective_api_token" "$resolved_account_id" "$access_idp_file"
             access_idp_id="$(cat "$access_idp_file")"
-            [[ -n "$access_idp_id" ]] || fail "Cloudflare Access One-time PIN identity provider did not return an ID"
-            access_policy_id="$(ensure_cloudflare_access_reusable_policy "$effective_api_token" "$resolved_account_id")"
-            [[ -n "$access_policy_id" ]] || fail "Reusable Cloudflare Access policy did not return an ID"
         fi
-        while IFS=$'\t' read -r route_hostname route_service route_access; do
+        while IFS=$'\t' read -r route_hostname route_service route_access route_policy_id; do
             [[ -n "$route_hostname" && -n "$route_service" ]] || continue
             route_service_url="$(cloudflare_service_url "$route_service")" || fail "Unknown Cloudflare route service '$route_service'"
             zone_info="$(resolve_zone_info "$route_hostname" "$effective_api_token" || true)"
@@ -1999,12 +2107,16 @@ install_cloudflare() {
             if [[ -z "$resolved_account_id" && -n "$route_account_id" ]]; then
                 resolved_account_id="$route_account_id"
             fi
+            preflight_cloudflare_owned_route "$effective_api_token" "$resolved_account_id" "$tunnel_id" "$route_zone_id" "$route_hostname" "$route_service_url"
+            CLOUDFLARE_CREATED_APP_ID=""
             if [[ "$route_access" == "true" ]] && cloudflare_access_enabled; then
-                ensure_cloudflare_access_application "$effective_api_token" "$resolved_account_id" "$route_hostname" "$route_service" "$access_idp_id" "$access_policy_id"
+                ensure_cloudflare_access_application "$effective_api_token" "$resolved_account_id" "$route_hostname" "$route_service" "$access_idp_id" "$route_policy_id"
+                record_cloudflare_created_access_app "$effective_api_token" "$resolved_account_id" "$tunnel_id" "$route_zone_id" "$route_hostname" "$CLOUDFLARE_CREATED_APP_ID"
             else
-                delete_cloudflare_access_application "$effective_api_token" "$resolved_account_id" "$route_hostname"
+                assert_no_cloudflare_access_app_for_public_route "$effective_api_token" "$resolved_account_id" "$route_hostname"
             fi
             ensure_cloudflare_public_hostname "$effective_api_token" "$resolved_account_id" "$tunnel_id" "$route_zone_id" "$route_hostname" "$route_service_url"
+            record_cloudflare_owned_route "$effective_api_token" "$resolved_account_id" "$tunnel_id" "$route_zone_id" "$route_hostname" "$route_service_url" "${CLOUDFLARE_CREATED_APP_ID:-}"
         done < "$routes_file"
         rm -f "$access_idp_file"
         route_managed=true
@@ -2073,6 +2185,7 @@ apply_cloudflare_routes() {
     routes_file="$(mktemp)"
     collect_cloudflare_routes > "$routes_file"
     routes_json="$(routes_to_json "$routes_file")"
+    reconcile_cloudflare_owned_routes "$effective_api_token" "$routes_json"
     route_count="$(grep -cve '^[[:space:]]*$' "$routes_file" || true)"
     access_route_count="$(cloudflare_access_route_count "$routes_file")"
     if [[ "$route_count" -gt 0 ]]; then
@@ -2080,7 +2193,8 @@ apply_cloudflare_routes() {
     fi
     if [[ "$route_count" -eq 0 || -z "$hostname" ]]; then
         rm -f "$routes_file"
-        fail "At least one Cloudflare route is required to apply routes. Add a route in Settings > Connect first."
+        ok "Removed previously owned Cloudflare routes; external routes and shared tunnel were preserved"
+        return 0
     fi
 
     account_id="${CLOUDFLARE_ACCOUNT_ID:-}"
@@ -2118,22 +2232,12 @@ apply_cloudflare_routes() {
     fi
 
     if [[ "$access_route_count" -gt 0 ]] && cloudflare_access_enabled; then
-        require_cloudflare_access_allowlist
         access_idp_file="$(mktemp)"
         ensure_cloudflare_access_otp_identity_provider "$effective_api_token" "$account_id" "$access_idp_file"
         access_idp_id="$(cat "$access_idp_file")"
-        if [[ -z "$access_idp_id" ]]; then
-            rm -f "$routes_file" "$access_idp_file"
-            fail "Cloudflare Access One-time PIN identity provider did not return an ID"
-        fi
-        access_policy_id="$(ensure_cloudflare_access_reusable_policy "$effective_api_token" "$account_id")"
-        if [[ -z "$access_policy_id" ]]; then
-            rm -f "$routes_file" "$access_idp_file"
-            fail "Reusable Cloudflare Access policy did not return an ID"
-        fi
     fi
 
-    while IFS=$'\t' read -r route_hostname route_service route_access; do
+    while IFS=$'\t' read -r route_hostname route_service route_access route_policy_id; do
         [[ -n "$route_hostname" && -n "$route_service" ]] || continue
         route_service_url="$(cloudflare_service_url "$route_service")" || {
             rm -f "$routes_file" "$access_idp_file"
@@ -2150,12 +2254,16 @@ apply_cloudflare_routes() {
             fail "Could not resolve the Cloudflare zone for $route_hostname"
         fi
         [[ -n "$account_id" ]] || account_id="$route_account_id"
+        preflight_cloudflare_owned_route "$effective_api_token" "$account_id" "$tunnel_id" "$route_zone_id" "$route_hostname" "$route_service_url"
+        CLOUDFLARE_CREATED_APP_ID=""
         if [[ "$route_access" == "true" ]] && cloudflare_access_enabled; then
-            ensure_cloudflare_access_application "$effective_api_token" "$account_id" "$route_hostname" "$route_service" "$access_idp_id" "$access_policy_id"
+            ensure_cloudflare_access_application "$effective_api_token" "$account_id" "$route_hostname" "$route_service" "$access_idp_id" "$route_policy_id"
+            record_cloudflare_created_access_app "$effective_api_token" "$account_id" "$tunnel_id" "$route_zone_id" "$route_hostname" "$CLOUDFLARE_CREATED_APP_ID"
         else
-            delete_cloudflare_access_application "$effective_api_token" "$account_id" "$route_hostname"
+            assert_no_cloudflare_access_app_for_public_route "$effective_api_token" "$account_id" "$route_hostname"
         fi
         ensure_cloudflare_public_hostname "$effective_api_token" "$account_id" "$tunnel_id" "$route_zone_id" "$route_hostname" "$route_service_url"
+        record_cloudflare_owned_route "$effective_api_token" "$account_id" "$tunnel_id" "$route_zone_id" "$route_hostname" "$route_service_url" "${CLOUDFLARE_CREATED_APP_ID:-}"
         [[ -n "$resolved_zone_id" ]] || resolved_zone_id="$route_zone_id"
     done < "$routes_file"
 
@@ -2285,7 +2393,7 @@ status_cloudflare() {
     if [[ -s "$routes_file" ]]; then
         echo ""
         echo "Public routes:"
-        while IFS=$'\t' read -r route_hostname route_service route_access; do
+        while IFS=$'\t' read -r route_hostname route_service route_access route_policy_id; do
             [[ -n "$route_hostname" && -n "$route_service" ]] || continue
             route_service_url="$(cloudflare_service_url "$route_service" || true)"
             if [[ "$route_access" == "true" ]]; then
@@ -2420,6 +2528,23 @@ for line in routes_file.read_text().splitlines():
 PY
 
     routes_json="$(routes_to_json "$routes_file")"
+    # Remote ingress has no policy binding. Keep the explicit local identity.
+    routes_json="$(python3 - "$routes_json" "${CLOUDFLARE_TUNNEL_ROUTES:-}" <<'PY'
+import json, sys
+new = json.loads(sys.argv[1])
+try:
+    old = json.loads(sys.argv[2])
+except (ValueError, TypeError):
+    old = []
+for route in new:
+    for previous in old if isinstance(old, list) else []:
+        if (isinstance(previous, dict) and previous.get('hostname') == route['hostname']
+                and previous.get('service') == route['service'] and previous.get('policy_id')):
+            route['policy_id'] = previous['policy_id']
+            break
+print(json.dumps(new, separators=(',', ':')))
+PY
+)"
     route_count="$(grep -cve '^[[:space:]]*$' "$routes_file" || true)"
     access_route_count="$(cloudflare_access_route_count "$routes_file")"
 
@@ -2563,21 +2688,13 @@ delete_cloudflare() {
     [[ -n "$account_id" ]] || fail "Could not determine the Cloudflare account ID for tunnel deletion. Use a Cloudflare API token with Zone Read and save at least one route in Settings > Connect."
     [[ -n "$tunnel_id" ]] || fail "Could not determine the Cloudflare tunnel ID for deletion. Re-run install first."
 
+    # Explicit tunnel deletion is permitted only after owned routes are cleaned
+    # and no external ingress remains. Never infer DNS ownership from a target.
+    reconcile_cloudflare_owned_routes "$effective_api_token" '[]'
+    CLOUDFLARE_API_TOKEN="$effective_api_token" python3 "$ROOT_DIR/scripts/cloudflare_route_ownership.py" \
+        assert_empty "$OWNERSHIP_JOURNAL" "$account_id" "$tunnel_id" || fail "Tunnel has shared ingress; refusing deletion"
     stop_cloudflare
     disconnect_cloudflare_tunnel "$effective_api_token" "$account_id" "$tunnel_id"
-    if [[ -s "$routes_file" ]]; then
-        while IFS=$'\t' read -r route_hostname route_service _route_access; do
-            [[ -n "$route_hostname" ]] || continue
-            route_zone_id="$zone_id"
-            if [[ -z "$route_zone_id" ]]; then
-                zone_info="$(resolve_zone_info "$route_hostname" "$effective_api_token" || true)"
-                if [[ -n "$zone_info" ]]; then
-                    IFS=$'\t' read -r route_zone_id route_account_id <<< "$zone_info"
-                fi
-            fi
-            delete_cloudflare_dns_record "$effective_api_token" "$route_zone_id" "$route_hostname" "$tunnel_id"
-        done < "$routes_file"
-    fi
     delete_cloudflare_tunnel_remote "$effective_api_token" "$account_id" "$tunnel_id"
     cleanup_cloudflare_local_state false
     rm -f "$routes_file"
@@ -2658,23 +2775,14 @@ rotate_cloudflare() {
         fi
     fi
 
-    stop_cloudflare
-
     if [[ -n "$tunnel_id" ]]; then
+        # Rotation must not disconnect or delete a transport still used by
+        # external routes. Remove only journaled app routes first.
+        reconcile_cloudflare_owned_routes "$effective_api_token" '[]'
+        CLOUDFLARE_API_TOKEN="$effective_api_token" python3 "$ROOT_DIR/scripts/cloudflare_route_ownership.py" \
+            assert_empty "$OWNERSHIP_JOURNAL" "$account_id" "$tunnel_id" || fail "Shared tunnel cannot be rotated automatically"
+        stop_cloudflare
         disconnect_cloudflare_tunnel "$effective_api_token" "$account_id" "$tunnel_id"
-        if [[ -s "$routes_file" ]]; then
-            while IFS=$'\t' read -r route_hostname route_service _route_access; do
-                [[ -n "$route_hostname" ]] || continue
-                route_zone_id="$zone_id"
-                if [[ -z "$route_zone_id" ]]; then
-                    zone_info="$(resolve_zone_info "$route_hostname" "$effective_api_token" || true)"
-                    if [[ -n "$zone_info" ]]; then
-                        IFS=$'\t' read -r route_zone_id route_account_id <<< "$zone_info"
-                    fi
-                fi
-                delete_cloudflare_dns_record "$effective_api_token" "$route_zone_id" "$route_hostname" "$tunnel_id"
-            done < "$routes_file"
-        fi
         delete_cloudflare_tunnel_remote "$effective_api_token" "$account_id" "$tunnel_id"
     else
         warn "No existing Cloudflare tunnel found; creating a fresh tunnel"
@@ -2750,6 +2858,10 @@ case "$ACTION" in
             apply)
                 print_header "Stackarr Cloudflare"
                 apply_cloudflare_routes
+                ;;
+            prune-disabled)
+                [[ "$#" -eq 1 ]] || usage
+                prune_disabled_cloudflare_routes "$1"
                 ;;
             *)
                 usage

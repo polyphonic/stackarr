@@ -72,7 +72,11 @@ Use **Settings → Remote access → Routes and publishing** when you need to re
 7. Keep **Warn Before Public Exposure** enabled.
 8. Select **Save & apply routes**.
 
-This operation publishes the route list, DNS records, and Access policy to Cloudflare. A normal **Save** stores the configuration without publishing it.
+This operation publishes the configured ingress and DNS. It preserves policies already attached to existing Access applications. Creating a *new* protected Access application requires an explicit reusable Cloudflare policy ID in the route's `policy_id` field; it will not silently attach the global Email Allowlist. The current route editor does not expose this field, so configure the route through the control-plane route payload or create and attach the Access application in Cloudflare before applying. Friends and owner-only routes must use separate policy IDs.
+
+Successful publishes record exact ingress, DNS ID, and any Stackarr-created Access application identity in the protected state journal `cloudflare-route-ownership.json`. Removing a configured route then applying removes only journaled resources whose identity and policy bindings still match. Permission failures and manual edits hold cleanup for inspection and retry. Routes predating the journal are not adopted or automatically deleted; remove those manually after verifying ownership. Shared tunnels, reusable policies, external routes, and externally created Access apps are never removed by route apply. Sync reads remote state without treating it as deletion authorization. A normal **Save** stores configuration without publishing it.
+
+Changing a protected route to public is held when an Access application exists; route apply does not remove its gate. That migration needs a separate owner decision. [Friends reconciliation](./friends-access) is independently opt-in and does not use the route journal to modify policy membership.
 
 ## Verify the route
 
