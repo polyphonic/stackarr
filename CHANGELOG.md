@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.0-alpha.29](https://github.com/polyphonic/stackarr/compare/v0.3.0-alpha.28...v0.3.0-alpha.29) (2026-12-12)
+
+
+### Fixed
+
+* **privacy:** keep local app connections on one vpn gateway ([bf45291](https://github.com/polyphonic/stackarr/commit/bf45291730070bed75ac40ed7f4ceea86e15c2e7))
+* **privacy:** keep local app connections on one vpn gateway ([5cb2745](https://github.com/polyphonic/stackarr/commit/5cb27456556572bc5ca43356e99b73f903285725))
+
+
+### Performance
+
+* **stackarr:** lighten Home and consolidate managed privacy services ([c5c5862](https://github.com/polyphonic/stackarr/commit/c5c5862d97dbfc2e8fc87371eb525b18942d1746))
+* **stackarr:** lighten Home and consolidate managed privacy services ([44917d3](https://github.com/polyphonic/stackarr/commit/44917d3e5691f0c3bcca40b3d867dab676e61ce7))
+
 ## [0.3.0-alpha.28](https://github.com/polyphonic/stackarr/compare/v0.3.0-alpha.27...v0.3.0-alpha.28) (2026-12-12)
 
 
