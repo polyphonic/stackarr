@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,6 +14,51 @@ type SqliteInputValue = string | number | bigint | Uint8Array | null;
 let database: Database | undefined;
 let postgresMainMigrated = false;
 let postgresLogMigrated = false;
+
+// Share connections, never settings or authentication decisions, between requests.
+const dashboardSettings = new AsyncLocalStorage<Map<string, string>>();
+let dashboardPool: { url: string; pool: import('pg').Pool } | undefined;
+
+async function dashboardReader() {
+  const url = resolvePostgresUrl('main');
+  if (!url) return;
+  const { sslmode, ...connection } = parsePostgresUrl('main');
+  // Keep libpq's exact certificate, socket and TLS semantics for custom installs.
+  if (sslmode !== 'disable' || !connection.password || connection.host.startsWith('/')) return;
+  if (!migratePostgres('main')) throw new Error('Postgres settings store is unavailable.');
+  const { Pool } = await import('pg');
+  if (dashboardPool?.url !== url) {
+    const previous = dashboardPool;
+    const pool = new Pool({
+      ...connection,
+      port: Number(connection.port),
+      ssl: false,
+      max: 3,
+      idleTimeoutMillis: 60000,
+      connectionTimeoutMillis: 3000,
+      statement_timeout: 5000,
+      allowExitOnIdle: true
+    });
+    pool.on('error', () => console.warn('Dashboard database connection closed.'));
+    dashboardPool = { url, pool };
+    void previous?.pool.end().catch(() => undefined);
+  }
+  return dashboardPool.pool;
+}
+
+/** Scope the two frequently repeated reads to one dashboard render or GET only. */
+export async function withDashboardSettings<T>(read: () => T | Promise<T>): Promise<T> {
+  if (dashboardSettings.getStore()) return read();
+  const values = new Map<string, string>();
+  const pool = await dashboardReader();
+  if (pool) {
+    const result = await pool.query<{ key: string; value: string }>(
+      "select key, value from app_settings where key in ('stackarr.runtimeConfig', 'stackarr.settings')"
+    );
+    for (const row of result.rows) values.set(row.key, row.value);
+  }
+  return dashboardSettings.run(values, read);
+}
 
 type NotificationRow = {
   id: number;
@@ -81,8 +127,12 @@ export function databaseExists() {
 
 export function readJsonSetting<T>(key: string, fallback: T): T {
   let row: { value?: string } | undefined;
-
-  if (postgresConfigured('main')) {
+  const snapshot =
+    key === 'stackarr.runtimeConfig' || key === 'stackarr.settings' ? dashboardSettings.getStore() : undefined;
+  const cached = snapshot?.get(key);
+  if (cached !== undefined) {
+    row = { value: cached };
+  } else if (postgresConfigured('main')) {
     row = readPostgresSetting(key);
   } else {
     if (!databaseExists()) {
@@ -99,6 +149,7 @@ export function readJsonSetting<T>(key: string, fallback: T): T {
   }
 
   try {
+    if (cached === undefined) snapshot?.set(key, row.value);
     return JSON.parse(row.value) as T;
   } catch {
     return fallback;
@@ -106,6 +157,7 @@ export function readJsonSetting<T>(key: string, fallback: T): T {
 }
 
 export function writeJsonSetting<T>(key: string, value: T) {
+  dashboardSettings.getStore()?.delete(key);
   const jsonValue = JSON.stringify(value);
 
   if (postgresConfigured('main')) {
@@ -850,15 +902,8 @@ function readPostgresAgentActivityRecord(id: string): AgentActivityRecord | unde
   }
 }
 
-function readPostgresTasks(): StackarrTask[] | undefined {
-  if (!migratePostgres('main')) {
-    return undefined;
-  }
-
-  try {
-    const value = runPsql(`
-      select coalesce(json_agg(row_to_json(items)), '[]'::json)
-      from (
+function postgresTaskQuery(home: boolean) {
+  return `
         select
           id,
           command_name,
@@ -868,14 +913,29 @@ function readPostgresTasks(): StackarrTask[] | undefined {
           to_char(started_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as started_at,
           to_char(ended_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as ended_at,
           exit_code,
-          output,
-          error,
+          ${home ? "case when status in ('queued','running') then output end as output, null as error" : 'output, error'},
           to_char(reviewed_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as reviewed_at
-        from tasks
-        order by queued_at desc
-        limit 100
-      ) items;
-    `);
+        from tasks t
+        order by t.queued_at desc
+        limit 100`;
+}
+
+export async function readHomeTaskRows() {
+  const pool = await dashboardReader();
+  if (!pool) return readTaskRows();
+  const result = await pool.query<TaskDbRow>(postgresTaskQuery(true));
+  return result.rows.map(taskFromDbRow);
+}
+
+function readPostgresTasks(): StackarrTask[] | undefined {
+  if (!migratePostgres('main')) {
+    return undefined;
+  }
+
+  try {
+    const value = runPsql(
+      `select coalesce(json_agg(row_to_json(items)), '[]'::json) from (${postgresTaskQuery(false)}) items;`
+    );
     return (JSON.parse(value || '[]') as TaskDbRow[]).map(taskFromDbRow);
   } catch {
     return undefined;

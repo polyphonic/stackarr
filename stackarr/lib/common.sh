@@ -2593,8 +2593,8 @@ stackarr_compose() {
         storage_args=(-f "$project_dir/storage-override.json")
     fi
 
-    # Only operations that can create a workload need its routed model. The
-    # database/controller bootstrap must remain independent of VPN setup.
+    # Controller replacement must retain private sockets. Database bootstrap
+    # stays independent of the workload model and provider provisioning.
     local privacy_action='' privacy_target=false skip_profile=false
     for argument in "$@"; do
         if [[ "$skip_profile" == true ]]; then skip_profile=false; continue; fi
@@ -2608,11 +2608,11 @@ stackarr_compose() {
     if [[ -n "$privacy_action" ]]; then
         for argument in "$@"; do
             case "$argument" in
-                transmission|qbittorrent|prowlarr|flaresolverr|vpn|vpn-node|privacy-gateway) privacy_target=true ;;
+                transmission|qbittorrent|prowlarr|flaresolverr|warp|gluetun|sidecar|vpn|vpn-node|privacy-gateway) privacy_target=true ;;
             esac
         done
         case "${!#}" in
-            database|database-init|stackarr) ;;
+            database|database-init) ;;
             *) if [[ "$privacy_action" != start && "$privacy_action" != restart ]]; then privacy_target=true; fi ;;
         esac
     fi

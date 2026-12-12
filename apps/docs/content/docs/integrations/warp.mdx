@@ -15,17 +15,13 @@ Stackarr routes the selected torrent client, Prowlarr and optional FlareSolverr.
 
 ## What runs in Docker
 
-With either managed provider the service and container are both called `vpn`. WARP uses the Cloudflare image. Bring your own VPN uses Gluetun instead. You do not need to install both. Off does not require a VPN container.
+Stackarr starts **one** gateway. The Compose service and container are both named `warp` for Cloudflare WARP (official Mesh image) or `gluetun` for your WireGuard provider. Off needs neither. Managed WARP prepares its DNS file during setup, without a resolver container.
 
-| Component | What it does |
-| --- | --- |
-| `vpn` | Connects to the provider and shares its network with the selected apps. |
-| `warp-resolver-init` | Prepares the WARP name lookup file once. An exit code of 0 is normal. |
-| `privacy-private` and `privacy-bridge` | Connect Prowlarr to local apps and PostgreSQL. They are not extra VPNs. |
+When Prowlarr needs local apps or PostgreSQL, keep the Stackarr controller enabled. The controller opens private Unix sockets for only the configured destinations. Stackarr supplies startup configuration for the stock LinuxServer Prowlarr image. Its built-in s6 supervisor runs unprivileged loopback listeners within the VPN. No extra container, custom Prowlarr build, Docker socket or published port is required. Update the stock image normally through Stackarr. After updates, confirm the private connections still work. Images without the expected LinuxServer init, s6 tools and OpenBSD netcat are not supported. If the controller stops, these connections become unavailable. They do not switch to a direct route.
 
-For PostgreSQL running on the Docker host, use `host.docker.internal` with Docker's explicit `host-gateway` mapping and the configured database port (1024–65535). The bridge connects only to that socket. Stackarr does not open the whole local network to VPN traffic. Arbitrary external database hosts are not supported by this route.
+For PostgreSQL running on the Docker host, use `host.docker.internal` with Docker's explicit `host-gateway` mapping and the configured database port (1024–65535). The controller connects only to that socket. Stackarr does not open the whole local network to VPN traffic. Arbitrary external database hosts are not supported by this route.
 
-Older custom WARP setups may have a separate network keeper and VPN client using the same image. Both are necessary in that layout. Do not remove one, rename services by hand or reuse an active device registration. The managed setup is not an in-place conversion. If `vpn` is already taken, identify its owner before continuing.
+Older custom WARP setups may have a separate network keeper and VPN client using the same image. Both are necessary in that layout. Do not remove one, rename services by hand or reuse an active device registration. The managed setup is not an in-place conversion. For an earlier `vpn` deployment with `privacy-private` and `privacy-bridge`, pause the routed apps and plan a separate migration with a verified rollback before running the new stack. Do not run both generations against the same registration.
 
 The Docker host needs a tunnel device (`/dev/net/tun`). Managed WARP also requires cgroup v2 and nftables socket matching. If the gateway fails to start, leave transfers paused. Check the provider credentials, local port conflicts, gateway health and Docker host support. A failed change may leave the previous route running.
 

@@ -3,6 +3,7 @@
   "version": "0.3.0-alpha.28",
   "devDependencies": {
     "@types/node": "^26.0.0",
+    "@types/pg": "8.23.1",
     "typescript": "^6.0.3"
   },
   "exports": {
@@ -15,6 +16,7 @@
   },
   "type": "module",
   "dependencies": {
+    "pg": "8.23.0",
     "socket.io-client": "^4.8.3"
   }
 }

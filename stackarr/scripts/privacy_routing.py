@@ -16,7 +16,6 @@ FORBIDDEN = {'privileged', 'cap_add', 'devices', 'network_mode', 'pid', 'ipc',
              'extra_hosts', 'dns_search', 'dns_opt', 'sysctls', 'volumes_from',
              'external_links', 'links', 'network_mode', 'use_api_socket'}
 IMAGE = 'qmcgaw/gluetun:v3.41.3'
-HELPER_IMAGE = 'python:3.12.16-alpine'
 
 
 class Refused(ValueError):
@@ -84,11 +83,7 @@ def warp_gateway(model, apps, ports, mdm):
     model.setdefault('volumes', {})['privacy-warp-state'] = {}
     model['volumes'].pop('warp-official-state', None)
     model['volumes'].pop('warp-resolver', None)
-    model['volumes']['privacy-resolver'] = {}
-    # The network-disabled initializer only needs a shell, not another VPN image.
-    services['warp-resolver-init']['image'] = HELPER_IMAGE
-    services['warp-resolver-init']['volumes'] = [
-        {'type': 'volume', 'source': 'privacy-resolver', 'target': '/resolver'}]
+    services.pop('warp-resolver-init')
     model.get('secrets', {}).pop('warp-mdm', None)
     # Only the vendor process tree may establish transport outside the tunnel.
     # The cgroup must resolve to a Docker leaf, not the root of a private view.
@@ -109,7 +104,7 @@ add rule inet stackarr_privacy out counter drop
 RULES
 exec /entrypoint'''.replace('PORTS', ', '.join(str(p['target']) for p in ports))
     return {
-        'container_name': 'vpn', 'image': image, 'entrypoint': ['/bin/sh', '-ec'], 'command': [script],
+        'container_name': 'warp', 'image': image, 'entrypoint': ['/bin/sh', '-ec'], 'command': [script],
         'cgroup': 'host', 'read_only': True, 'restart': 'no', 'ports': ports,
         'labels': {'io.stackarr.privacy.provider': 'warp', 'io.stackarr.privacy.gateway': 'warp'},
         'networks': {'default': {'aliases': apps}},
@@ -117,11 +112,10 @@ exec /entrypoint'''.replace('PORTS', ', '.join(str(p['target']) for p in ports))
         'security_opt': ['no-new-privileges:true'], 'devices': ['/dev/net/tun:/dev/net/tun'],
         'environment': {'SRCNAT_ENABLED': 'false'},
         'tmpfs': ['/run', '/run/dbus', '/tmp', '/var/log/cloudflare-warp'],
-        'depends_on': {'warp-resolver-init': {'condition': 'service_completed_successfully'}},
         'volumes': [
             {'type': 'volume', 'source': 'privacy-warp-state', 'target': '/var/lib/cloudflare-warp'},
-            {'type': 'volume', 'source': 'privacy-resolver', 'target': '/etc/resolv.conf',
-             'volume': {'subpath': 'resolv.conf'}},
+            {'type': 'bind', 'source': str(Path(mdm).with_name('resolv.conf')),
+             'target': '/etc/resolv.conf', 'bind': {'create_host_path': False}},
             {'type': 'bind', 'source': mdm, 'target': '/var/lib/cloudflare-warp/mdm.xml',
              'read_only': True, 'bind': {'create_host_path': False}}],
         'healthcheck': {'test': ['CMD-SHELL', 'nft list chain inet stackarr_privacy out | grep -q "policy drop" && test -d /sys/class/net/CloudflareWARP && warp-cli --accept-tos status | grep -q "Status update: Connected"'],
@@ -150,21 +144,41 @@ def private_links(model, apps):
     hosts.update({name: ip for name, (ip, _) in peers.items()})
     if not peers:
         return hosts
-    model.setdefault('volumes', {})['privacy-links'] = {}
-    script = Path(__file__).with_name('privacy_peer.py').read_text()
-    for side in ('bridge', 'private'):
-        helper = {'image': HELPER_IMAGE, 'entrypoint': ['python3', '-IB', '-c'],
-                  'command': [script, side, json.dumps(peers)], 'restart': 'no', 'read_only': True,
-                  'cap_drop': ['ALL'], 'security_opt': ['no-new-privileges:true'], 'tmpfs': ['/tmp'],
-                  'volumes': [{'type': 'volume', 'source': 'privacy-links', 'target': '/links', 'read_only': side == 'private'}],
-                  'healthcheck': {'test': ['CMD-SHELL', 'test -f /tmp/ready'], 'interval': '3s', 'retries': 5}}
-        if side == 'private':
-            helper['network_mode'] = 'service:vpn'
-            helper['depends_on'] = {name: {'condition': 'service_healthy'} for name in ('vpn', 'privacy-bridge')}
-        elif local:
-            helper['extra_hosts'] = {'host.docker.internal': 'host-gateway'}
-        services['privacy-' + side] = helper
-    services['prowlarr']['depends_on']['privacy-private'] = {'condition': 'service_healthy'}
+    controller = services.get('stackarr')
+    app = services['prowlarr']
+    if not controller or controller.get('network_mode') or controller.get('privileged'):
+        raise Refused('private links require the Stackarr controller on its normal network')
+    if app.get('entrypoint') or app.get('command') or app.get('read_only'):
+        raise Refused('private links require LinuxServer Prowlarr with standard init')
+    if 'private-sockets' in model.get('volumes', {}) or any(
+            m.get('source') == 'private-sockets' or m.get('target', '').startswith(('/stackarr-links', '/custom-services.d'))
+            for service in services.values() for m in service.get('volumes', []) if isinstance(m, dict)):
+        raise Refused('private socket volume or service path occupied')
+    if local:
+        if controller.get('extra_hosts') not in (None, ['host.docker.internal=host-gateway'],
+                                                 {'host.docker.internal': 'host-gateway'}):
+            raise Refused('conflicting controller host gateway')
+        controller['extra_hosts'] = {'host.docker.internal': 'host-gateway'}
+    model.setdefault('volumes', {})['private-sockets'] = {}
+    mount = {'type': 'volume', 'source': 'private-sockets', 'target': '/stackarr-links'}
+    controller.setdefault('volumes', []).append(mount)
+    controller.setdefault('environment', {})['STACKARR_PRIVATE_LINKS'] = json.dumps(peers, sort_keys=True)
+    app['volumes'].append({**mount, 'read_only': True, 'volume': {'nocopy': True}})
+    app['depends_on']['stackarr'] = {'condition': 'service_started', 'required': True}
+    # Only compiler-defined names, loopback IPs and numeric ports enter the shell.
+    # The stock image supervises one bounded listener per destination via s6.
+    setup = ["for tool in s6-tcpserver-socketbinder s6-tcpserverd s6-setuidgid nc; do command -v $tool >/dev/null; done",
+             "for flag in U N; do nc -h 2>&1 | grep -Eq \"^[[:space:]]+-$flag[[:space:]]\"; done",
+             'test -x /init', 'mkdir -p /custom-services.d']
+    for name, (ip, port) in peers.items():
+        path = '/stackarr-links/' + name
+        service = '/custom-services.d/stackarr-' + name
+        setup.extend([f'for i in $(seq 1 30); do test ! -S {path} || break; sleep 1; done',
+                      f'test -S {path}', f"cat > {service} <<'RUN'", '#!/bin/sh',
+                      f'exec s6-setuidgid abc s6-tcpserver-socketbinder {ip} {port} '
+                      f's6-tcpserverd -v 0 -c 64 -C 64 nc -N -U {path}', 'RUN', f'chmod 755 {service}'])
+    app['entrypoint'] = ['/bin/sh', '-ec']
+    app['command'] = ['\n'.join([*setup, 'exec /init'])]
     return hosts
 
 
@@ -176,8 +190,9 @@ def compile_model(source, env):
         raise Refused('unknown privacy provider')
     path = safe_state(env, provider)
     services = source['services']
-    if (any(n in services for n in ('vpn', 'privacy-gateway', 'privacy-guard', 'privacy-private', 'privacy-bridge'))
-            or any(s.get('container_name') == 'vpn' for s in services.values() if isinstance(s, dict))):
+    if (any(n in services for n in ('vpn', 'gluetun', 'privacy-gateway', 'privacy-guard', 'privacy-private', 'privacy-bridge'))
+            or any(s.get('container_name') in ('vpn', 'warp', 'gluetun')
+                   for s in services.values() if isinstance(s, dict))):
         raise Refused('existing privacy namespace requires explicit teardown')
     if not isinstance(services.get('prowlarr'), dict):
         raise Refused('Prowlarr is required by this Compose topology')
@@ -226,11 +241,10 @@ def compile_model(source, env):
             'target': '/etc/resolv.conf', 'read_only': True,
             'bind': {'create_host_path': False}}
         if provider == 'warp':
-            resolver = {'type': 'volume', 'source': 'privacy-resolver', 'target': '/etc/resolv.conf',
-                        'read_only': True, 'volume': {'subpath': 'resolv.conf'}}
+            resolver['source'] = str(Path(path).with_name('resolv.conf'))
         app.setdefault('volumes', []).append(resolver)
-        app['network_mode'] = 'service:vpn'
-        app['depends_on'] = {'vpn': {'condition': 'service_healthy', 'required': True}}
+        app['network_mode'] = 'service:' + provider
+        app['depends_on'] = {provider: {'condition': 'service_healthy', 'required': True}}
         # LinuxServer init must still chown app data and drop to PUID/PGID.
         app['cap_drop'] = ['NET_RAW', 'NET_ADMIN']
         app['security_opt'] = ['no-new-privileges:true']
@@ -245,13 +259,13 @@ def compile_model(source, env):
         if isinstance(entries, list) and entries and all(v == 'host.docker.internal=host-gateway' for v in entries):
             service['extra_hosts'] = {'host.docker.internal': 'host-gateway'}
     if provider == 'warp':
-        svcs['vpn'] = warp_gateway(model, apps, ports, path)
-        svcs['vpn']['extra_hosts'] = hosts
+        svcs[provider] = warp_gateway(model, apps, ports, path)
+        svcs[provider]['extra_hosts'] = hosts
         return model
     # No FIREWALL_OUTBOUND_SUBNETS, no host mode, no peer ports. Gluetun's
     # firewall owns the bridge interface, including during VPN reconnect.
-    svcs['vpn'] = {
-        'container_name': 'vpn', 'image': IMAGE, 'restart': 'unless-stopped',
+    svcs[provider] = {
+        'container_name': 'gluetun', 'image': IMAGE, 'restart': 'unless-stopped',
         'extra_hosts': hosts,
         'labels': {'io.stackarr.privacy.provider': 'gluetun',
                    'io.stackarr.privacy.gateway': 'gluetun'},

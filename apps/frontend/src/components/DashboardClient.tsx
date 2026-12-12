@@ -1,48 +1,46 @@
 'use client';
 
-import type { getSystemStatus, HomelabPerformance, ServiceSummary, StackarrTask, StackMetrics } from '@stackarr/core';
+import type { HomeMetrics, ServiceSummary, StackarrTask } from '@stackarr/core';
 import Link from 'next/link';
 import { useMemo, useState } from 'react';
 import { compareServicesByDisplayName } from '../lib/serviceOrdering';
 import { AppHealthSummary, HealthCheckCoverage, useAppHealthSummary } from './AppHealthSummary';
+import { CommandButton } from './CommandButton';
 import styles from './DashboardClient.module.css';
-import { DashboardOverview, StorageOverview } from './DashboardOverview';
+import { StorageOverview } from './DashboardOverview';
 import { icons } from './icons';
-import { PerformanceOverview } from './PerformanceOverview';
 import { ServiceLogo } from './ServiceLogo';
 import { TaskProgressView, useLiveTasks } from './TaskProgress';
 import { Badge, Panel, SearchInput } from './ui';
+import { useHomeMetrics } from './useHomeMetrics';
 
-type SystemStatus = ReturnType<typeof getSystemStatus>;
+type HomeApp = Pick<ServiceSummary, 'name' | 'displayName' | 'category' | 'status' | 'localUrl' | 'browserUrl'>;
 
 export function DashboardClient({
-  status,
+  configured,
   services,
-  metrics,
-  performance,
+  missingCount,
   tasks,
   favoriteNames,
   diskWarningThresholdPercent
 }: {
-  status: SystemStatus;
-  services: ServiceSummary[];
-  metrics: StackMetrics;
-  performance: HomelabPerformance;
+  configured: boolean;
+  services: HomeApp[];
+  missingCount: number;
   tasks: StackarrTask[];
   favoriteNames: string[];
   diskWarningThresholdPercent: number;
 }) {
   const [searchTerm, setSearchTerm] = useState('');
   const health = useAppHealthSummary();
-  const liveTasks = useLiveTasks(tasks, { limit: 8 });
+  const metrics = useHomeMetrics();
+  const liveTasks = useLiveTasks(tasks, { home: true });
   const normalizedSearch = searchTerm.trim().toLowerCase();
-  const visibleServices = services
-    .filter((service) => service.name !== 'stackarr' && service.mode !== 'disabled' && service.experience === 'app')
-    .sort(compareServicesByDisplayName);
+  const visibleServices = useMemo(() => [...services].sort(compareServicesByDisplayName), [services]);
   const favoriteRank = new Map(favoriteNames.map((name, index) => [name, index]));
   const needsAttention = useMemo(
-    () => buildAttentionItems(status.configured, services, metrics, liveTasks, diskWarningThresholdPercent),
-    [diskWarningThresholdPercent, liveTasks, metrics, services, status.configured]
+    () => buildAttentionItems(configured, missingCount, metrics, liveTasks, diskWarningThresholdPercent),
+    [diskWarningThresholdPercent, liveTasks, metrics, missingCount, configured]
   );
   const activeTasks = liveTasks.filter((task) => task.status === 'queued' || task.status === 'running');
   const recentTasks = liveTasks.filter((task) => task.status !== 'queued' && task.status !== 'running').slice(0, 4);
@@ -54,7 +52,7 @@ export function DashboardClient({
     )
     .slice(0, 10);
   const hasDownloads = visibleServices.some((service) => service.category === 'download');
-  const emptyHomelab = status.configured && visibleServices.length === 0;
+  const emptyHomelab = configured && visibleServices.length === 0;
   const filteredServices = visibleServices.filter(
     (service) =>
       !normalizedSearch ||
@@ -68,8 +66,8 @@ export function DashboardClient({
       <section className={styles.hero} aria-labelledby="stack-summary-title">
         <div className={styles.heroCopy}>
           <span className={styles.eyebrow}>{emptyHomelab ? 'Start with what you need' : 'Today in your homelab'}</span>
-          <h2 id="stack-summary-title">{heroTitle(status.configured, metrics, visibleServices.length, liveTasks)}</h2>
-          <p>{heroSummary(status.configured, metrics, visibleServices.length)}</p>
+          <h2 id="stack-summary-title">{heroTitle(configured, visibleServices.length, liveTasks)}</h2>
+          <p>{heroSummary(configured, activeTasks.length, visibleServices.length)}</p>
           <div className={styles.heroActions}>
             <Link className={styles.primaryLink} href="/stack/services#add-app">
               {emptyHomelab ? 'Add your first app' : 'Manage apps'}
@@ -77,18 +75,36 @@ export function DashboardClient({
             <Link className={styles.secondaryLink} href="/activity/queue">
               Follow activity
             </Link>
+            <Link className={styles.secondaryLink} href="/performance" prefetch={false}>
+              Performance
+            </Link>
+            {configured && metrics?.serviceCounts.dockerRunning === 0 && (
+              <CommandButton name="StackStart" label="Start stack" disruptive />
+            )}
           </div>
         </div>
         <div className={styles.heroPulse} aria-label="Container runtime status">
-          <span className={metrics.serviceCounts.dockerRunning === null ? styles.pulseWarn : styles.pulseGood} />
+          <span
+            className={
+              metrics === undefined
+                ? undefined
+                : metrics?.serviceCounts.dockerRunning == null
+                  ? styles.pulseWarn
+                  : styles.pulseGood
+            }
+          />
           <div>
             <small>Container runtime</small>
             <strong>
-              {metrics.serviceCounts.dockerRunning === null
-                ? metrics.serviceCounts.dockerRunningError === 'timeout'
-                  ? 'Count timed out'
-                  : 'Status unavailable'
-                : String(metrics.serviceCounts.dockerRunning) + ' running'}
+              {metrics === undefined
+                ? 'Checking…'
+                : !metrics
+                  ? 'Status unavailable'
+                  : metrics.serviceCounts.dockerRunning === null
+                    ? metrics.serviceCounts.dockerRunningError === 'timeout'
+                      ? 'Count timed out'
+                      : 'Status unavailable'
+                    : String(metrics.serviceCounts.dockerRunning) + ' running'}
             </strong>
           </div>
           <Link href="/containers">View containers</Link>
@@ -102,10 +118,14 @@ export function DashboardClient({
         <QuickLink href="/agent" icon="manage" label="Agents" value="Explore" />
       </section>
 
-      <PerformanceOverview initial={performance} />
-
       <div className={styles.storageSection}>
-        <StorageOverview metrics={metrics} />
+        {metrics ? (
+          <StorageOverview metrics={metrics} />
+        ) : metrics === undefined ? (
+          'Checking storage…'
+        ) : (
+          <Link href="/system/diskspace">Storage unavailable. Review storage</Link>
+        )}
       </div>
 
       <div className={styles.contentGrid}>
@@ -117,7 +137,7 @@ export function DashboardClient({
           <AppHealthSummary
             summary={health.summary}
             loadFailed={health.loadFailed}
-            hasOtherIssues={needsAttention.length > 0}
+            hasOtherIssues={needsAttention.length > 0 || !metrics}
             emptyState={
               <div className={styles.allClear}>
                 <span aria-hidden="true">✓</span>
@@ -129,6 +149,11 @@ export function DashboardClient({
             }
           >
             <div className={styles.attentionList}>
+              {!metrics && (
+                <span>
+                  {metrics === null ? 'Storage and runtime checks unavailable.' : 'Checking storage and runtime…'}
+                </span>
+              )}
               {needsAttention.map((item) => (
                 <Link href={item.href} key={item.label} className={styles.attentionItem}>
                   <span
@@ -208,9 +233,8 @@ export function DashboardClient({
       </section>
 
       <details className={styles.details}>
-        <summary>Show system performance and every configured app</summary>
+        <summary>Show all configured apps</summary>
         <div className={styles.detailsBody}>
-          <DashboardOverview metrics={metrics} />
           <Panel
             title="All Configured Apps"
             description="Search the full catalog without crowding your everyday view"
@@ -260,7 +284,7 @@ function QuickLink({
   );
 }
 
-function AppTile({ service, compact = false }: { service: ServiceSummary; compact?: boolean }) {
+function AppTile({ service, compact = false }: { service: HomeApp; compact?: boolean }) {
   const href = service.browserUrl ?? service.localUrl;
   const content = (
     <>
@@ -314,17 +338,17 @@ function TaskRow({ task, compact = false }: { task: StackarrTask; compact?: bool
 
 function buildAttentionItems(
   configured: boolean,
-  services: ServiceSummary[],
-  metrics: StackMetrics,
+  missing: number,
+  metrics: HomeMetrics | null | undefined,
   tasks: StackarrTask[],
   diskWarningThresholdPercent: number
 ) {
   const items: Array<{ label: string; detail: string; href: string; action: string; tone: 'warn' | 'bad' }> = [];
-  const missing = services.filter((service) => service.mode !== 'disabled' && service.status === 'missing').length;
+
   const failed = tasks.filter(
     (task) => (task.status === 'failed' || task.status === 'blocked') && !task.reviewedAt
   ).length;
-  const fullDisk = metrics.disks.find((disk) => (disk.usedPercent ?? 0) >= diskWarningThresholdPercent);
+  const fullDisk = metrics?.disks.find((disk) => (disk.usedPercent ?? 0) >= diskWarningThresholdPercent);
   if (!configured)
     items.push({
       label: 'Finish Initial Setup',
@@ -357,7 +381,7 @@ function buildAttentionItems(
       action: 'Review storage',
       tone: 'bad'
     });
-  if (metrics.serviceCounts.dockerRunning === null)
+  if (metrics?.serviceCounts.dockerRunning === null)
     items.push({
       label:
         metrics.serviceCounts.dockerRunningError === 'timeout'
@@ -378,20 +402,21 @@ function buildAttentionItems(
   return items.slice(0, 4);
 }
 
-function heroTitle(configured: boolean, metrics: StackMetrics, appCount: number, tasks: StackarrTask[]) {
+function heroTitle(configured: boolean, appCount: number, tasks: StackarrTask[]) {
   if (!configured) return 'Let’s finish shaping your stack.';
   if (appCount === 0) return 'Your homelab is ready for its first app.';
   if (tasks.some((task) => (task.status === 'failed' || task.status === 'blocked') && !task.reviewedAt)) {
     return 'Your stack is running. A few things need a look.';
   }
-  if (metrics.tasks.running > 0 || metrics.tasks.queued > 0) return 'Your stack is working in the background.';
+  if (tasks.some((task) => task.status === 'running' || task.status === 'queued'))
+    return 'Your stack is working in the background.';
   return 'Your homelab is ready when you are.';
 }
 
-function heroSummary(configured: boolean, metrics: StackMetrics, appCount: number) {
+function heroSummary(configured: boolean, active: number, appCount: number) {
   if (!configured) return 'Choose the apps, storage, and shared defaults for this homelab.';
   if (appCount === 0) return 'Your homelab is ready for its first app.';
-  const active = metrics.tasks.running + metrics.tasks.queued;
+
   return `${appCount} enabled apps${active ? ` · ${active} active ${active === 1 ? 'task' : 'tasks'}` : ' · no active work'}.`;
 }
 

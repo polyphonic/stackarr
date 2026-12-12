@@ -268,6 +268,19 @@ def app_payload(app, refs):
 def ensure(api, project, root):
     team, app, refs, token, policy = inventory(api, project)
     path = private_file(root)
+    # Mesh updates this file in place. Keep its inode across reconciliations.
+    resolver = path.with_name('resolv.conf')
+    require(not resolver.is_symlink(), 'resolver symlink refused')
+    if not resolver.exists():
+        with resolver.open('x') as output:
+            output.write('nameserver 127.0.2.2\nnameserver 127.0.2.3\n')
+        resolver.chmod(0o644)
+    mode = resolver.lstat()
+    require(stat.S_ISREG(mode.st_mode) and mode.st_nlink == 1 and mode.st_size < 4096
+            and mode.st_mode & 0o022 == 0, 'unsafe resolver file')
+    entries = [row.split() for row in resolver.read_text().splitlines()
+               if row.strip() and not row.lstrip().startswith('#')]
+    require(entries == [['nameserver', '127.0.2.2'], ['nameserver', '127.0.2.3']], 'unexpected resolver')
     if token:
         require(path.exists(), 'owned token exists but private MDM file is missing; manual recovery required')
         existing_mdm(path, team, token['client_id'])

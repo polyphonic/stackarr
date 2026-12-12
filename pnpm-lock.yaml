@@ -214,6 +214,9 @@ importers:
 
   packages/core:
     dependencies:
+      pg:
+        specifier: 8.23.0
+        version: 8.23.0
       socket.io-client:
         specifier: ^4.8.3
         version: 4.8.3(supports-color@8.1.1)
@@ -221,6 +224,9 @@ importers:
       '@types/node':
         specifier: ^26.0.0
         version: 26.0.0
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
       typescript:
         specifier: ^6.0.3
         version: 6.0.3

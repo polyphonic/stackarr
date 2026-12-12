@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react';
 import { stackarrFetch } from './clientApi';
 import type { LineChartSeries } from './InteractiveLineChart';
 import styles from './PerformanceOverview.module.css';
+import { visiblePoll } from './visiblePoll';
 
 const RESOURCE_REFRESH_SECONDS = 6;
 const InteractiveLineChart = dynamic(
@@ -18,23 +19,15 @@ export function PerformanceOverview({ initial }: { initial: HomelabPerformance }
   const [performance, setPerformance] = useState(initial);
 
   useEffect(() => {
-    const refresh = () => {
-      if (document.visibilityState !== 'visible') return;
-      void stackarrFetch('/api/v1/performance')
-        .then(async (response) => (response.ok ? ((await response.json()) as HomelabPerformance) : null))
-        .then((next) => {
-          if (next?.available) setPerformance((current) => mergePerformance(current, next));
-        })
-        .catch(() => undefined);
-    };
-    const interval = window.setInterval(() => {
-      refresh();
-    }, RESOURCE_REFRESH_SECONDS * 1000);
-    document.addEventListener('visibilitychange', refresh);
-    return () => {
-      window.clearInterval(interval);
-      document.removeEventListener('visibilitychange', refresh);
-    };
+    return visiblePoll(
+      async (signal) => {
+        const response = await stackarrFetch('/api/v1/performance', { signal });
+        if (!response.ok) return;
+        const next = (await response.json()) as HomelabPerformance;
+        if (!signal.aborted && next.available) setPerformance((current) => mergePerformance(current, next));
+      },
+      () => RESOURCE_REFRESH_SECONDS * 1000
+    );
   }, []);
 
   if (!performance.available) {
