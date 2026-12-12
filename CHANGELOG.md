@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.0-alpha.28](https://github.com/polyphonic/stackarr/compare/v0.3.0-alpha.27...v0.3.0-alpha.28) (2026-12-12)
+
+
+### Added
+
+* **privacy:** add optional VPN onboarding and shared login repair ([04f90af](https://github.com/polyphonic/stackarr/commit/04f90af2d1f7b3af7f2dcba7eff591396e83bbe9))
+* **privacy:** route searches and downloads through an optional vpn ([a4c51b7](https://github.com/polyphonic/stackarr/commit/a4c51b7b9db602d5d525ef6c5d6aa0373dca27c0))
+
 ## [0.3.0-alpha.27](https://github.com/polyphonic/stackarr/compare/v0.3.0-alpha.26...v0.3.0-alpha.27) (2026-12-11)
 
 
