@@ -190,8 +190,9 @@ transmission_preferences_payload() {
     local desired_incomplete="$2"
     local desired_watch="$3"
 
-    python3 - "$DOWNLOADS_CONFIG_FILE" "$desired_complete" "$desired_incomplete" "$desired_watch" "$USERNAME" "$TRANSMISSION_PASSWORD" "${TRANSMISSION_TORRENT_PORT:-6881}" <<'PY'
+    TRANSMISSION_PASSWORD="$TRANSMISSION_PASSWORD" python3 - "$DOWNLOADS_CONFIG_FILE" "$desired_complete" "$desired_incomplete" "$desired_watch" "$USERNAME" "${TRANSMISSION_TORRENT_PORT:-6881}" <<'PY'
 import json
+import os
 import sys
 
 with open(sys.argv[1], "r", encoding="utf-8") as fh:
@@ -211,7 +212,7 @@ qbittorrent_ip_filter = qbittorrent.get("ipFilter", {})
 ratio_limit = transmission.get("ratioLimit", qbittorrent.get("ratioLimit", 0))
 idle_seeding_minutes = transmission.get("idleSeedingMinutes", qbittorrent.get("maxInactiveSeedingMinutes", 60))
 start_paused_enabled = transmission.get("startPausedEnabled", qbittorrent.get("startPausedEnabled", False))
-listen_port = transmission_network.get("listenPort", qbittorrent_network.get("listenPort", int(sys.argv[7])))
+listen_port = transmission_network.get("listenPort", qbittorrent_network.get("listenPort", int(sys.argv[6])))
 
 preferences = {
     "bind-address-ipv4": "0.0.0.0",
@@ -236,7 +237,7 @@ preferences = {
     "rpc-authentication-required": True,
     "rpc-bind-address": "0.0.0.0",
     "rpc-host-whitelist-enabled": False,
-    "rpc-password": sys.argv[6],
+    "rpc-password": os.environ['TRANSMISSION_PASSWORD'],
     "rpc-username": sys.argv[5],
     "rpc-whitelist-enabled": False,
     "script-torrent-added-enabled": True,
@@ -250,6 +251,8 @@ preferences = {
     "watch-dir": sys.argv[4],
     "watch-dir-enabled": bool(transmission_paths.get("watchDirEnabled", False)),
 }
+if os.environ.get('PRIVACY_PROVIDER') in ('warp', 'gluetun'):
+    preferences.update({'port-forwarding-enabled': False, 'lpd-enabled': False})
 
 print(json.dumps(preferences, separators=(",", ":")))
 PY
@@ -259,17 +262,22 @@ transmission_settings_status() {
     local file="$1"
     local payload="$2"
 
-    python3 - "$file" "$payload" <<'PY'
+    UPDATES="$payload" python3 - "$file" <<'PY'
 import json
+import os
 import sys
 from pathlib import Path
 
 path = Path(sys.argv[1])
-updates = json.loads(sys.argv[2])
+updates = json.loads(os.environ['UPDATES'])
 data = json.loads(path.read_text())
 
 changed = False
 for key, value in updates.items():
+    # Transmission salts its password on first use. Check the running RPC
+    # login instead of replacing that hash with plaintext at every startup.
+    if key == 'rpc-password' and str(data.get(key, '')).startswith('{'):
+        continue
     if data.get(key) != value:
         changed = True
         break
@@ -282,13 +290,14 @@ write_transmission_settings() {
     local file="$1"
     local payload="$2"
 
-    python3 - "$file" "$payload" <<'PY'
+    UPDATES="$payload" python3 - "$file" <<'PY'
 import json
+import os
 import sys
 from pathlib import Path
 
 path = Path(sys.argv[1])
-updates = json.loads(sys.argv[2])
+updates = json.loads(os.environ['UPDATES'])
 data = json.loads(path.read_text())
 data.update(updates)
 path.write_text(json.dumps(data, indent=4, sort_keys=True) + "\n")
@@ -296,10 +305,26 @@ PY
 }
 
 transmission_container_credentials_match() {
-    stackarr_compose exec -T \
-        -e STACKARR_EXPECTED_USERNAME="$USERNAME" \
-        -e STACKARR_EXPECTED_PASSWORD="$TRANSMISSION_PASSWORD" \
-        transmission sh -lc 'test "${USER:-}" = "$STACKARR_EXPECTED_USERNAME" && test "${PASS:-}" = "$STACKARR_EXPECTED_PASSWORD"' >/dev/null 2>&1
+    printf '%s\n%s\n' "$USERNAME" "$TRANSMISSION_PASSWORD" | stackarr_compose exec -T transmission sh -c '
+        IFS= read -r expected_user && IFS= read -r expected_password &&
+        test "${USER:-}" = "$expected_user" && test "${PASS:-}" = "$expected_password"
+    ' >/dev/null 2>&1
+}
+
+verify_transmission_rpc_login() {
+    local rpc_url="${TRANSMISSION_URL%/web/}/rpc"
+    local headers session_id status
+    [[ -n "$USERNAME" && -n "$TRANSMISSION_PASSWORD" ]] || return 1
+    local auth
+    auth="$(printf '%s:%s' "$USERNAME" "$TRANSMISSION_PASSWORD" | base64 | tr -d '\r\n')" || return 1
+    headers="$(printf 'Authorization: Basic %s\n' "$auth" | curl -sS --max-time 5 -D - -o /dev/null -H @- \
+        -H 'Content-Type: application/json' --data '{"method":"session-get"}' "$rpc_url" 2>/dev/null)" || return 1
+    session_id="$(printf '%s\n' "$headers" | tr -d '\r' | awk 'tolower($1)=="x-transmission-session-id:" {print $2; exit}')"
+    [[ -n "$session_id" ]] || return 1
+    status="$(printf 'Authorization: Basic %s\n' "$auth" | curl -sS --max-time 5 -o /dev/null -w '%{http_code}' \
+        -H @- -H "X-Transmission-Session-Id: $session_id" \
+        -H 'Content-Type: application/json' --data '{"method":"session-get"}' "$rpc_url" 2>/dev/null)" || return 1
+    [[ "$status" == 200 ]]
 }
 
 recreate_transmission_container() {
@@ -325,6 +350,10 @@ apply_transmission_preset() {
         warn "Transmission preset skipped because Transmission is not the selected torrent client"
         return 0
     fi
+    [[ -n "$USERNAME" && -n "$TRANSMISSION_PASSWORD" ]] || {
+        warn "Transmission requires the configured global username and password"
+        return 1
+    }
 
     if [[ "$wait_for_ready" == "true" ]]; then
         wait_for_http "Transmission" "$TRANSMISSION_URL"
@@ -354,7 +383,8 @@ apply_transmission_preset() {
     payload="$(transmission_preferences_payload "$desired_complete" "$desired_incomplete" "$desired_watch")"
     status="$(transmission_settings_status "$settings_file" "$payload")"
 
-    if [[ "$status" == "changed" ]] || ! transmission_container_credentials_match; then
+    if [[ "$status" == "changed" ]] || ! transmission_container_credentials_match ||
+        { [[ "$wait_for_ready" == true ]] && ! verify_transmission_rpc_login; }; then
         stackarr_compose stop transmission >/dev/null || {
             warn "Transmission could not be stopped before updating settings"
             return 1
@@ -371,6 +401,10 @@ apply_transmission_preset() {
         fi
     fi
 
+    if [[ "$wait_for_ready" == "true" ]] && ! verify_transmission_rpc_login; then
+        warn "Transmission RPC rejected the configured global login"
+        return 1
+    fi
     ok "Transmission download preset applied"
 }
 
@@ -464,6 +498,7 @@ qbittorrent_preferences_payload() {
 
     python3 - "$DOWNLOADS_CONFIG_FILE" "$desired_complete" "$desired_incomplete" "$USERNAME" "$QBITTORRENT_PASSWORD" "${QBITTORRENT_TORRENT_PORT:-6881}" <<'PY'
 import json
+import os
 import sys
 
 with open(sys.argv[1], "r", encoding="utf-8") as fh:
@@ -493,7 +528,8 @@ preferences = {
     "web_ui_username": sys.argv[4],
     "web_ui_password": sys.argv[5],
     "listen_port": int(network.get("listenPort", int(sys.argv[6]))),
-    "upnp": bool(network.get("useUPnP", False)),
+    "upnp": os.environ.get('PRIVACY_PROVIDER') not in ('warp', 'gluetun') and bool(network.get("useUPnP", False)),
+    **({'lsd': False} if os.environ.get('PRIVACY_PROVIDER') in ('warp', 'gluetun') else {}),
     "random_port": bool(network.get("randomPort", False)),
     "queueing_enabled": bool(queueing.get("enabled", True)),
     "max_active_downloads": int(queueing.get("maxActiveDownloads", 3)),
@@ -724,8 +760,9 @@ build_servarr_transmission_client_payload() {
     local category_value="$3"
     local priority="$4"
 
-    python3 - "$DOWNLOADS_CONFIG_FILE" "$current_json" "$category_field" "$category_value" "$USERNAME" "$TRANSMISSION_PASSWORD" "$priority" <<'PY'
+    TRANSMISSION_PASSWORD="$TRANSMISSION_PASSWORD" python3 - "$DOWNLOADS_CONFIG_FILE" "$current_json" "$category_field" "$category_value" "$USERNAME" "$priority" <<'PY'
 import json
+import os
 import sys
 
 with open(sys.argv[1], "r", encoding="utf-8") as fh:
@@ -735,8 +772,8 @@ current = json.loads(sys.argv[2])
 category_field = sys.argv[3]
 category_value = sys.argv[4]
 username = sys.argv[5]
-password = sys.argv[6]
-priority = int(sys.argv[7])
+password = os.environ['TRANSMISSION_PASSWORD']
+priority = int(sys.argv[6])
 transmission = config.get("servarr", {}).get("transmission", {})
 
 payload = json.loads(json.dumps(current))
@@ -759,6 +796,12 @@ for field in payload.get("fields", []):
     if name in field_values:
         field["value"] = field_values[name]
 
+# Arr can omit stored credentials from GET; restore missing fields on PUT.
+existing_names = {field.get("name") for field in payload.get("fields", [])}
+for name, value in field_values.items():
+    if name not in existing_names:
+        payload.setdefault("fields", []).append({"name": name, "value": value})
+
 print(json.dumps(payload, separators=(",", ":")))
 PY
 }
@@ -768,8 +811,9 @@ build_servarr_transmission_create_payload() {
     local category_value="$2"
     local priority="$3"
 
-    python3 - "$DOWNLOADS_CONFIG_FILE" "$category_field" "$category_value" "$USERNAME" "$TRANSMISSION_PASSWORD" "$priority" <<'PY'
+    TRANSMISSION_PASSWORD="$TRANSMISSION_PASSWORD" python3 - "$DOWNLOADS_CONFIG_FILE" "$category_field" "$category_value" "$USERNAME" "$priority" <<'PY'
 import json
+import os
 import sys
 
 with open(sys.argv[1], "r", encoding="utf-8") as fh:
@@ -778,8 +822,8 @@ with open(sys.argv[1], "r", encoding="utf-8") as fh:
 category_field = sys.argv[2]
 category_value = sys.argv[3]
 username = sys.argv[4]
-password = sys.argv[5]
-priority = int(sys.argv[6])
+password = os.environ['TRANSMISSION_PASSWORD']
+priority = int(sys.argv[5])
 transmission = config.get("servarr", {}).get("transmission", {})
 
 payload = {
@@ -930,6 +974,35 @@ apply_servarr_qbittorrent_presets() {
     fi
 }
 
+verify_servarr_transmission_client() {
+    local base_url="$1" api_key="$2" payload="$3" client_id="$4"
+    local saved validation
+    saved="$(curl -fsS "$base_url/$client_id" -H "X-Api-Key: $api_key" 2>/dev/null)" || return 1
+    python3 - "$saved" "$payload" <<'PY' || return 1
+import json
+import sys
+saved, desired = (json.loads(value) for value in sys.argv[1:])
+if saved.get('id') != desired.get('id'):
+    raise SystemExit(1)
+fields = {field.get('name'): field.get('value') for field in saved.get('fields', [])}
+expected = {field.get('name'): field.get('value') for field in desired.get('fields', [])}
+for name in ('host', 'port', 'urlBase', 'username'):
+    if fields.get(name) != expected.get(name):
+        raise SystemExit(1)
+PY
+    # Arr masks saved passwords; the native test exercises the actual login
+    # rather than treating a redacted GET value as evidence of correctness.
+    validation="$(curl -fsS -X POST "$base_url/test" -H "X-Api-Key: $api_key" \
+        -H 'Content-Type: application/json' --data "$payload" 2>/dev/null)" || return 1
+    python3 - "$validation" <<'PY'
+import json
+import sys
+result = json.loads(sys.argv[1] or '[]')  # Radarr also returns HTTP 204 on success.
+if result not in ([], {}):
+    raise SystemExit(1)
+PY
+}
+
 patch_servarr_transmission_client() {
     local label="$1"
     local list_url="$2"
@@ -944,6 +1017,10 @@ patch_servarr_transmission_client() {
         warn "$label skipped because the API key is unavailable"
         return 1
     }
+    [[ -n "$USERNAME" && -n "$TRANSMISSION_PASSWORD" ]] || {
+        warn "$label skipped because the global login is missing"
+        return 1
+    }
 
     if [[ "$wait_for_ready" == "true" ]]; then
         wait_for_api "$list_url" "$api_key" "$label" || return 1
@@ -951,9 +1028,26 @@ patch_servarr_transmission_client() {
 
     if ! current="$(find_servarr_client "$list_url" "$api_key" "Transmission")"; then
         payload="$(build_servarr_transmission_create_payload "$category_field" "$category_value" "$(download_client_priority transmission)")" || true
-        if [[ -n "$payload" ]] && curl -fsS -X POST "$update_base_url" -H "X-Api-Key: $api_key" -H "Content-Type: application/json" --data "$payload" >/dev/null; then
-            ok "$label created"
-            return 0
+        if [[ -n "$payload" ]]; then
+            local created
+            created="$(curl -fsS -X POST "$update_base_url" -H "X-Api-Key: $api_key" -H "Content-Type: application/json" --data "$payload" 2>/dev/null)" || created=""
+            client_id="$(servarr_client_id "$created" 2>/dev/null || true)"
+            if [[ -n "$client_id" ]]; then
+                payload="$(python3 - "$payload" "$client_id" <<'PY'
+import json
+import sys
+value = json.loads(sys.argv[1])
+value['id'] = int(sys.argv[2])
+print(json.dumps(value, separators=(',', ':')))
+PY
+)"
+                if verify_servarr_transmission_client "$update_base_url" "$api_key" "$payload" "$client_id"; then
+                    ok "$label created and verified"
+                    return 0
+                fi
+                warn "$label created but native connection verification failed"
+                return 1
+            fi
         fi
 
         warn "$label skipped because the Transmission client is not configured yet"
@@ -962,8 +1056,13 @@ patch_servarr_transmission_client() {
 
     payload="$(build_servarr_transmission_client_payload "$current" "$category_field" "$category_value" "$(download_client_priority transmission)")"
     if [[ "$payload" == "$current" ]]; then
-        warn "$label already configured"
-        return 0
+        client_id="$(servarr_client_id "$current")"
+        if [[ -n "$client_id" ]] && verify_servarr_transmission_client "$update_base_url" "$api_key" "$payload" "$client_id"; then
+            ok "$label already configured and verified"
+            return 0
+        fi
+        warn "$label native connection verification failed"
+        return 1
     fi
 
     client_id="$(servarr_client_id "$current")"
@@ -981,7 +1080,11 @@ patch_servarr_transmission_client() {
         return 1
     }
 
-    ok "$label applied"
+    if ! verify_servarr_transmission_client "$update_base_url" "$api_key" "$payload" "$client_id"; then
+        warn "$label saved but native connection verification failed"
+        return 1
+    fi
+    ok "$label applied and verified"
 }
 
 apply_servarr_transmission_presets() {

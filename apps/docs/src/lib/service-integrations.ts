@@ -453,14 +453,14 @@ const serviceIntegrationDefinitions = [
     name: 'Cloudflare WARP VPN',
     logo: 'cloudflare',
     category: 'Outbound VPN',
-    role: 'Standalone VPN worker',
-    hero: 'WARP connects an enrolled device to Cloudflare. Starting the worker does not change the network used by another app.',
+    role: 'Download and search privacy',
+    hero: 'Route the selected torrent client, Prowlarr and optional FlareSolverr through a VPN without changing how Plex connects.',
     whatItDoes: [
-      'Uses the official Cloudflare image and a retained device registration.',
+      'Supports managed Cloudflare enrollment or a separate standalone worker for an existing device.',
       'Provides a VPN exit address for traffic actually sent through the tunnel.'
     ],
     stackarr:
-      'P2P privacy requires the torrent client to use the VPN and stop if it disconnects. This standalone integration does not attach clients or provide a per-app kill switch.'
+      'Choose a provider in Privacy. Check each app after applying. Starting a standalone WARP worker alone does not route apps.'
   },
   {
     slug: 'cloudflare',

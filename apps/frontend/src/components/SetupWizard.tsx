@@ -18,12 +18,23 @@ import { stackarrFetch, storeStackarrApiKeyFromBody } from './clientApi';
 import { MediaLocationSummary } from './MediaLocationSummary';
 import { MediaSubfolderInput, rebaseMediaSubfolder } from './MediaSubfolderInput';
 import { PathInput } from './PathPicker';
+import { PrivacyControls, type PrivacyProvider, privacyConfig } from './PrivacyControls';
 import styles from './SetupWizard.module.css';
 import { TaskProgressView, useLiveTasks } from './TaskProgress';
 
 type SetupMode = 'fresh' | 'restore' | 'migrate';
 
-const steps = ['Welcome', 'Storage', 'Choose Apps', 'Playback', 'Requests', 'Account', 'Review', 'Run Setup'];
+const steps = [
+  'Welcome',
+  'Storage',
+  'Choose Apps',
+  'Playback',
+  'Requests',
+  'Privacy',
+  'Account',
+  'Review',
+  'Run Setup'
+];
 
 const maintainerrCleanupPresetChoices = [
   {
@@ -110,6 +121,10 @@ type SetupState = {
   globalEmail: string;
   databaseMode: string;
   preferredTorrentClient: string;
+  privacyProvider: PrivacyProvider;
+  wireguardConfig: string;
+  cloudflareAccountId: string;
+  cloudflareApiToken: string;
   seerrBindIp: string;
   transmissionBindIp: string;
   qbittorrentBindIp: string;
@@ -173,6 +188,10 @@ const defaults: SetupState = {
   globalEmail: '',
   databaseMode: 'app-default',
   preferredTorrentClient: 'transmission',
+  privacyProvider: 'off',
+  wireguardConfig: '',
+  cloudflareAccountId: '',
+  cloudflareApiToken: '',
   seerrBindIp: '127.0.0.1',
   transmissionBindIp: '127.0.0.1',
   qbittorrentBindIp: '127.0.0.1',
@@ -327,6 +346,12 @@ export function SetupWizard({ initialDefaults = {} }: { initialDefaults?: Partia
       USER_EMAIL: state.globalEmail,
       STACKARR_DATABASE_MODE: state.databaseMode,
       PREFERRED_TORRENT_CLIENT: state.preferredTorrentClient,
+      ...privacyConfig(
+        state.privacyProvider,
+        state.wireguardConfig,
+        state.cloudflareAccountId,
+        state.cloudflareApiToken
+      ),
       SEERR_BIND_IP: state.seerrBindIp,
       TRANSMISSION_BIND_IP: state.transmissionBindIp,
       QBITTORRENT_BIND_IP: state.qbittorrentBindIp,
@@ -539,7 +564,13 @@ export function SetupWizard({ initialDefaults = {} }: { initialDefaults?: Partia
       ['Music profile', musicProfileName(state.musicProfilePreset)],
       ['Database mode', state.databaseMode === 'postgres' ? 'Shared Postgres' : 'App defaults'],
       ['Torrent client', state.preferredTorrentClient],
-      ['Startup', 'Docker restart policy'],
+      [
+        'Download and indexer privacy',
+        state.privacyProvider === 'off'
+          ? 'Off (home IP may be visible)'
+          : `${state.privacyProvider === 'warp' ? 'Cloudflare WARP' : 'Gluetun WireGuard'} (verify after setup)`
+      ],
+      ['Startup', state.privacyProvider === 'off' ? 'Docker restart policy' : 'Run stackarr up after a restart'],
       ['Backup automation', state.installBackup ? 'Install weekly Sunday backups' : 'Disabled'],
       ['Updates', state.installUpdates ? 'Enable weekly update automation' : 'Manual updates'],
       ['Agent connection', 'Connect from your chat client after setup']
@@ -626,6 +657,7 @@ export function SetupWizard({ initialDefaults = {} }: { initialDefaults?: Partia
     }
 
     storeStackarrApiKeyFromBody(body);
+    setState((previous) => ({ ...previous, cloudflareApiToken: '', wireguardConfig: '' }));
     setMessage(successMessage);
     toast.success(successMessage, { id: toastId });
     return true;
@@ -1383,6 +1415,19 @@ export function SetupWizard({ initialDefaults = {} }: { initialDefaults?: Partia
               </div>
             )}
           </div>
+        )}
+        {current === 'Privacy' && (
+          <PrivacyControls
+            provider={state.privacyProvider}
+            onProviderChange={(value) => update('privacyProvider', value)}
+            wireguard={state.wireguardConfig}
+            onWireguardChange={(value) => update('wireguardConfig', value)}
+            accountId={state.cloudflareAccountId}
+            onAccountIdChange={(value) => update('cloudflareAccountId', value)}
+            token={state.cloudflareApiToken}
+            onTokenChange={(value) => update('cloudflareApiToken', value)}
+            showStatus
+          />
         )}
         {current === 'Account' && (
           <div className={styles.form}>

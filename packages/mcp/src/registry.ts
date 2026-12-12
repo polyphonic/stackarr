@@ -164,6 +164,7 @@ import {
   validateBackupAction,
   validateSqliteDbAction
 } from '@stackarr/core';
+import { privacyStatus } from '@stackarr/core/privacy';
 import { z } from 'zod';
 import { serializeError } from './errors';
 import { jsonContent } from './format';
@@ -890,6 +891,16 @@ const tools: ToolDef[] = [
       force: z.boolean().optional()
     },
     handler: sendTelemetryAction
+  },
+  {
+    name: 'stackarr_get_privacy_status',
+    description: 'Read configured privacy provider and application attachment. This does not verify public egress.',
+    shape: empty,
+    handler: async () => {
+      const { provider, apps } = await privacyStatus();
+      return { provider, apps };
+    },
+    localOnly: true
   },
   {
     name: 'stackarr_get_warp_vpn_status',

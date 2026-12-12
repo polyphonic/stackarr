@@ -35,13 +35,15 @@ test('generic config route omits host WARP keys both on read and before write', 
   assert.match(route, /writeEnvConfig\(withGeneratedOptionalSecrets\(requested\)\)/);
 });
 
-test('WARP is discoverable in existing Cloudflare settings without a save or enrollment action', () => {
+test('Connect exposes managed privacy independently of retained-device configuration', () => {
   const section = readFileSync(path.join(root, 'apps/frontend/src/app/settings/[section]/page.tsx'), 'utf8');
+  const editor = readFileSync(path.join(root, 'apps/frontend/src/components/SettingsEditor.tsx'), 'utf8');
+  const wizard = readFileSync(path.join(root, 'apps/frontend/src/components/SetupWizard.tsx'), 'utf8');
   const panel = readFileSync(path.join(root, 'apps/frontend/src/components/WarpVpnStatus.tsx'), 'utf8');
-  assert.match(
-    section,
-    /section === 'connect'[\s\S]*?Panel title="Cloudflare and Public Access"[\s\S]*?<WarpVpnStatus/
-  );
+  assert.match(section, /section === 'connect'[\s\S]*?<SettingsEditor/);
+  assert.match(editor, /section === 'connect'[\s\S]*?<PrivacyControls/);
+  assert.match(wizard, /current === 'Privacy'[\s\S]*?<PrivacyControls/);
+  assert.match(section, /env.ENABLE_WARP === 'true' \|\| env.WARP_MDM_FILE[\s\S]*?<WarpVpnStatus/);
   assert.match(panel, /WARP VPN \(retained device\)/);
   assert.match(panel, /does not route/);
   assert.match(panel, /does not hide P2P traffic/);
