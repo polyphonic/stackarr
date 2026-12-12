@@ -148,6 +148,17 @@ class ProvisionTests(unittest.TestCase):
             mod.ensure(api, 'stackarr', self.root)
         self.assertEqual(len(api.writes), 3)
 
+    def test_managed_resolver_is_local_and_refuses_symlinks(self):
+        api = FakeAPI()
+        mod.ensure(api, 'stackarr', self.root)
+        resolver = self.root / 'privacy' / 'warp' / 'resolv.conf'
+        self.assertEqual(resolver.read_text(), 'nameserver 127.0.2.2\nnameserver 127.0.2.3\n')
+        resolver.unlink()
+        resolver.symlink_to(self.root / 'elsewhere')
+        with self.assertRaises(mod.Refusal):
+            mod.ensure(api, 'stackarr', self.root)
+        self.assertFalse((self.root / 'elsewhere').exists())
+
     def test_cli_redacted_failure(self):
         with patch.dict(os.environ, {'CLOUDFLARE_API_TOKEN': 'top-secret'}, clear=True):
             from contextlib import redirect_stdout

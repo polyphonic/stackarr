@@ -1,7 +1,8 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { diskUsageKey, verifiedMountKey } from './diskUsageIdentity';
 
 export { diskUsageKey } from './diskUsageIdentity';
@@ -68,13 +69,24 @@ export type StackMetrics = {
   };
 };
 
-export function getStackMetrics(paths: string[] = [], disks?: StackMetrics['disks']): StackMetrics {
-  const services = getServices();
-  const tasks = readTasks();
+export function hostPerformance(): StackMetrics['performance'] {
   const memoryTotalBytes = os.totalmem();
   const memoryFreeBytes = os.freemem();
   const loadAverage = os.loadavg();
   const cpuCount = Math.max(os.cpus().length, 1);
+  return {
+    cpuLoadPercent: Math.min(100, Math.round((loadAverage[0] / cpuCount) * 100)),
+    loadAverage,
+    memoryUsedPercent: Math.round(((memoryTotalBytes - memoryFreeBytes) / memoryTotalBytes) * 100),
+    memoryUsedBytes: memoryTotalBytes - memoryFreeBytes,
+    memoryTotalBytes,
+    uptimeSeconds: os.uptime()
+  };
+}
+
+export function getStackMetrics(paths: string[] = [], disks?: StackMetrics['disks']): StackMetrics {
+  const services = getServices();
+  const tasks = readTasks();
   const runtime = readDockerRunningCount();
 
   return {
@@ -87,14 +99,7 @@ export function getStackMetrics(paths: string[] = [], disks?: StackMetrics['disk
       dockerRunning: runtime.count,
       ...(runtime.error ? { dockerRunningError: runtime.error } : {})
     },
-    performance: {
-      cpuLoadPercent: Math.min(100, Math.round((loadAverage[0] / cpuCount) * 100)),
-      loadAverage,
-      memoryUsedPercent: Math.round(((memoryTotalBytes - memoryFreeBytes) / memoryTotalBytes) * 100),
-      memoryUsedBytes: memoryTotalBytes - memoryFreeBytes,
-      memoryTotalBytes,
-      uptimeSeconds: os.uptime()
-    },
+    performance: hostPerformance(),
     disks: disks ?? diskUsages(paths),
     tasks: {
       queued: tasks.filter((task) => task.status === 'queued').length,
@@ -109,49 +114,67 @@ export async function getConfiguredStackMetrics() {
   return getStackMetrics([], await configuredDiskUsages(readEnv()));
 }
 
+function runningArgs(project: string) {
+  return [
+    'ps',
+    '--filter',
+    `label=com.docker.compose.project=${project}`,
+    '--filter',
+    'status=running',
+    '--format',
+    '{{.Label "com.docker.compose.service"}}|{{.Label "com.docker.compose.oneoff"}}'
+  ];
+}
+
+type RuntimeCount = { count: number | null; error?: StackMetrics['serviceCounts']['dockerRunningError'] };
+
 export function readDockerRunningCount(
   project = composeProjectName,
   run: typeof execFileSync = execFileSync
-): { count: number | null; error?: StackMetrics['serviceCounts']['dockerRunningError'] } {
+): RuntimeCount {
   try {
-    const output = run(
-      'docker',
-      [
-        'ps',
-        '--filter',
-        `label=com.docker.compose.project=${project}`,
-        '--filter',
-        'status=running',
-        '--format',
-        '{{.Label "com.docker.compose.service"}}|{{.Label "com.docker.compose.oneoff"}}'
-      ],
-      {
-        encoding: 'utf8',
-        timeout: 5000,
-        stdio: ['ignore', 'pipe', 'pipe']
-      }
-    ) as string;
-
-    const services = new Set<string>();
-    for (const line of output.split(/\r?\n/).filter(Boolean)) {
-      const [service, oneoff, extra] = line.split('|');
-      if (!service || extra !== undefined || !/^(true|false)$/i.test(oneoff)) throw new Error('Invalid Docker labels');
-      if (oneoff.toLowerCase() === 'false') services.add(service);
-    }
-    return { count: services.size };
+    return parseRunning(
+      run('docker', runningArgs(project), { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] })
+    );
   } catch (error) {
-    const failure = error as NodeJS.ErrnoException & { stderr?: string | Buffer; killed?: boolean };
-    const detail = `${failure.message ?? ''} ${String(failure.stderr ?? '')}`;
-    return {
-      count: null,
-      error:
-        failure.code === 'ETIMEDOUT' || failure.killed
-          ? 'timeout'
-          : failure.code === 'EACCES' || failure.code === 'EPERM' || /permission denied|unauthorized/i.test(detail)
-            ? 'unauthorized'
-            : 'unavailable'
-    };
+    return runtimeFailure(error);
   }
+}
+
+export async function getHomeMetrics() {
+  const [runtime, disks] = await Promise.all([
+    promisify(execFile)('docker', runningArgs(composeProjectName), { timeout: 5000, encoding: 'utf8' })
+      .then(({ stdout }) => parseRunning(stdout))
+      .catch(runtimeFailure),
+    configuredDiskUsages(readEnv())
+  ]);
+  return { serviceCounts: { dockerRunning: runtime.count, dockerRunningError: runtime.error }, disks };
+}
+
+export type HomeMetrics = Awaited<ReturnType<typeof getHomeMetrics>>;
+
+function parseRunning(output: string): RuntimeCount {
+  const services = new Set<string>();
+  for (const line of output.split(/\r?\n/).filter(Boolean)) {
+    const [service, oneoff, extra] = line.split('|');
+    if (!service || extra !== undefined || !/^(true|false)$/i.test(oneoff)) throw new Error('Invalid Docker labels');
+    if (oneoff.toLowerCase() === 'false') services.add(service);
+  }
+  return { count: services.size };
+}
+
+function runtimeFailure(error: unknown): RuntimeCount {
+  const failure = error as NodeJS.ErrnoException & { stderr?: string | Buffer; killed?: boolean };
+  const detail = `${failure.message ?? ''} ${String(failure.stderr ?? '')}`;
+  return {
+    count: null,
+    error:
+      failure.code === 'ETIMEDOUT' || failure.killed
+        ? 'timeout'
+        : failure.code === 'EACCES' || failure.code === 'EPERM' || /permission denied|unauthorized/i.test(detail)
+          ? 'unauthorized'
+          : 'unavailable'
+  };
 }
 
 export function diskUsages(paths: string[], probe: typeof diskUsage = diskUsage) {

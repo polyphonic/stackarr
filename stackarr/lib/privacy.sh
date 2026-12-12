@@ -22,18 +22,43 @@ privacy_compose() (
     # Do not let the selected service's --no-deps optimization bypass a
     # gateway health dependency during updates or partial service repairs.
     while [[ "${1:-}" == --profile ]]; do shift 2; done
+    local controller_only=false inventory service owner
+    local wrapper=()
+    if [[ "$action" == up && "${!#}" == stackarr ]]; then
+        controller_only=true
+        for item in "${@:2:$#-2}"; do
+            case "$item" in
+                -d|--detach|--force-recreate|--no-deps|--wait|--pull|never|always|missing) ;;
+                *) controller_only=false ;;
+            esac
+        done
+        if [[ "$controller_only" == true ]]; then
+            wrapper=(node "$ROOT_DIR/scripts/controller-upgrade.cjs" "$COMPOSE_PROJECT_NAME")
+        fi
+    fi
     for item in "$@"; do
-        [[ "$item" != --no-deps ]] || continue
+        [[ "$controller_only" == true || "$item" != --no-deps ]] || continue
         command_args+=("$item")
     done
     if ! model="$(docker compose "${opts[@]}" "${sources[@]}" "${profiles[@]}" config --format json |
         python3 -IB "$ROOT_DIR/scripts/privacy_routing.py")" || [[ -z "$model" ]]; then
         fail 'Privacy routing could not be prepared. Refusing to use a direct connection.'
     fi
-    if [[ "$action" == up || "$action" == create || "$action" == run ]]; then
+    if [[ "$controller_only" == false && ( "$action" == up || "$action" == create || "$action" == run ) ]]; then
         # Validate the final input before making any account changes.
         printf '%s' "$model" | docker compose "${opts[@]}" -f - "${profiles[@]}" config --quiet ||
             fail 'Invalid privacy configuration. Startup cancelled.'
+        inventory=$(docker ps -a --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" \
+            --format '{{.Label "com.docker.compose.service"}} {{.Label "io.stackarr.privacy.gateway"}}') ||
+            fail 'Cannot verify the existing VPN owner.'
+        while read -r service owner; do
+            case "$service" in
+                vpn|vpn-node|warp-network|privacy-private|privacy-bridge)
+                    fail 'Migrate the previous VPN layout before starting the managed gateway.' ;;
+                warp|gluetun)
+                    [[ "$owner" == "$service" ]] || fail 'An unmanaged gateway already owns this service.' ;;
+            esac
+        done <<<"$inventory"
         case "$PRIVACY_PROVIDER" in
             warp)
                 export CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
@@ -48,7 +73,7 @@ import json, os, sys
 data = json.load(sys.stdin)
 profile = os.stat(os.path.join(os.environ["STATE_ROOT"], "privacy", "gluetun", "wg0.conf"))
 for service in data["services"].values():
-    if service.get("network_mode") == "service:vpn" or service.get("labels", {}).get("io.stackarr.privacy.gateway"):
+    if service.get("network_mode") == "service:gluetun" or service.get("labels", {}).get("io.stackarr.privacy.gateway"):
         service.setdefault("labels", {})["io.stackarr.privacy.revision"] = f"{profile.st_ino}-{profile.st_mtime_ns}"
 print(json.dumps(data))')" || fail 'Cannot verify the saved WireGuard profile.'
                 ;;
@@ -58,5 +83,5 @@ print(json.dumps(data))')" || fail 'Cannot verify the saved WireGuard profile.'
         fi
     fi
     unset GLUETUN_WIREGUARD_CONFIG CLOUDFLARE_API_TOKEN
-    printf '%s' "$model" | docker compose "${opts[@]}" -f - "${profiles[@]}" "${command_args[@]}"
+    printf '%s' "$model" | ${wrapper[@]+"${wrapper[@]}"} docker compose "${opts[@]}" -f - "${profiles[@]}" "${command_args[@]}"
 )

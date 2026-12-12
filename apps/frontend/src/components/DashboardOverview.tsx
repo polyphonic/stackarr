@@ -51,7 +51,7 @@ export function DashboardOverview({ metrics }: { metrics: StackMetrics }) {
   );
 }
 
-export function StorageOverview({ metrics }: { metrics: StackMetrics }) {
+export function StorageOverview({ metrics }: { metrics: Pick<StackMetrics, 'disks'> }) {
   const mounted = metrics.disks.filter((disk) => disk.mountPoint !== null);
   const measurable = mounted.filter((disk) => disk.totalSpace !== null && disk.freeSpace !== null);
   const total = measurable.reduce((sum, disk) => sum + (disk.totalSpace ?? 0), 0);

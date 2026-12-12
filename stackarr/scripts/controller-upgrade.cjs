@@ -3,14 +3,22 @@
 
 // Wrap only scoped controller replacement. Never prune project orphans or volumes.
 const { execFileSync } = require('node:child_process');
+const { readFileSync } = require('node:fs');
 const { setTimeout: sleep } = require('node:timers/promises');
 
+// A managed model arrives on stdin. Replay it only to Compose, including
+// legacy storage preflight, without writing the resolved secrets to disk.
+let composeModel;
 function docker(args, inherit = false) {
   try {
+    const fromPipe = args[0] === 'compose' && args.some((arg, i) => arg === '-f' && args[i + 1] === '-');
+    if (fromPipe) composeModel ??= readFileSync(0);
+    const output = inherit ? 'inherit' : 'pipe';
     return (
       execFileSync('docker', args, {
         encoding: 'utf8',
-        stdio: inherit ? 'inherit' : ['ignore', 'pipe', 'pipe'],
+        input: fromPipe ? composeModel : undefined,
+        stdio: [fromPipe ? 'pipe' : 'ignore', output, output],
         timeout: 180000,
         maxBuffer: 16 * 1024 * 1024
       }) || ''

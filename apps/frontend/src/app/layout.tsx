@@ -1,4 +1,4 @@
-import { listServiceFavoritesAction, readSettings, stackarrChannel, stackarrVersion } from '@stackarr/core';
+import { stackarrChannel, stackarrVersion } from '@stackarr/core';
 import { getStackarrThemeClass } from '@stackarr/ui/theme';
 import { StackarrThemeProvider } from '@stackarr/ui/theme-provider';
 import { StackarrToaster } from '@stackarr/ui/toast';
@@ -6,6 +6,7 @@ import type { Metadata } from 'next';
 import type React from 'react';
 import { AppFrame } from '../components/AppFrame';
 import { TelemetryHeartbeat } from '../components/TelemetryHeartbeat';
+import { dashboardContext } from '../lib/dashboardContext';
 
 import './globals.css';
 
@@ -21,8 +22,8 @@ export const metadata: Metadata = {
   }
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
-  const settings = readSettings();
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  const { settings, favorites } = await dashboardContext();
   const theme = settings.ui.theme;
   const telemetryEnabled = settings.telemetry.enabled;
 
@@ -34,7 +35,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <StackarrToaster />
           <AppFrame
             channel={stackarrChannel}
-            initialFavorites={listServiceFavoritesAction()}
+            initialFavorites={favorites}
             setupComplete={settings.setup.onboardingComplete}
             version={stackarrVersion}
           >

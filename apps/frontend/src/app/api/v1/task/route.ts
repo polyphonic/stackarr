@@ -1,15 +1,16 @@
-import { readTasks, setTaskReviewState } from '@stackarr/core';
+import { readHomeTasks, readTasks, setTaskReviewState } from '@stackarr/core';
+import { withDashboardSettings } from '@stackarr/core/database';
 import type { NextRequest } from 'next/server';
 import { json, requireApiKey } from '../../../../lib/api';
 
 export async function GET(request: NextRequest) {
-  const auth = requireApiKey(request);
-
-  if (auth) {
-    return auth;
-  }
-
-  return json(readTasks());
+  return withDashboardSettings(async () => {
+    const auth = requireApiKey(request);
+    if (auth) return auth;
+    return json(request.nextUrl.searchParams.get('view') === 'home' ? await readHomeTasks() : readTasks(), {
+      headers: { 'cache-control': 'no-store' }
+    });
+  });
 }
 
 export async function PATCH(request: NextRequest) {

@@ -1,15 +1,8 @@
-import {
-  getConfiguredStackMetrics,
-  getHomelabPerformanceAction,
-  getServices,
-  getSystemStatus,
-  listServiceFavoritesAction,
-  readSettings,
-  readTasks
-} from '@stackarr/core';
+import { readHomeTasks } from '@stackarr/core';
 import { PageBody, Toolbar } from '../components/AppFrame';
 import { CommandButton } from '../components/CommandButton';
 import { DashboardClient } from '../components/DashboardClient';
+import { dashboardContext } from '../lib/dashboardContext';
 import { requireDashboardAuth } from '../lib/serverAuth';
 
 export const dynamic = 'force-dynamic';
@@ -17,37 +10,35 @@ export const dynamic = 'force-dynamic';
 export default async function DashboardPage() {
   await requireDashboardAuth('/');
 
-  const status = getSystemStatus();
-  const settings = readSettings();
-  const services = getServices();
-  const metrics = await getConfiguredStackMetrics();
-  const tasks = readTasks().slice(0, 5);
-  const favoriteNames = listServiceFavoritesAction().map((favorite) => favorite.name);
-  const performance = await getHomelabPerformanceAction();
+  const { configured, settings, services, favorites } = await dashboardContext();
+  const tasks = await readHomeTasks();
+  const apps = services
+    .filter((service) => service.mode !== 'disabled' && service.experience === 'app')
+    .map(({ name, displayName, category, status, browserUrl, localUrl }) => ({
+      name,
+      displayName,
+      category,
+      status,
+      browserUrl,
+      localUrl
+    }));
 
   return (
     <>
       <Toolbar
         title="Home"
         description="Health, active work, and the apps you use every day"
-        actions={
-          status.configured ? (
-            metrics.serviceCounts.dockerRunning === 0 ? (
-              <CommandButton name="StackStart" label="Start stack" disruptive />
-            ) : null
-          ) : (
-            <CommandButton name="StackConfigure" label="Finish setup" disruptive />
-          )
-        }
+        actions={!configured ? <CommandButton name="StackConfigure" label="Finish setup" disruptive /> : null}
       />
       <PageBody>
         <DashboardClient
-          favoriteNames={favoriteNames}
+          favoriteNames={favorites.map((favorite) => favorite.name)}
           diskWarningThresholdPercent={settings.ui.diskWarningThresholdPercent}
-          status={status}
-          services={services}
-          metrics={metrics}
-          performance={performance}
+          configured={configured}
+          services={apps}
+          missingCount={
+            services.filter((service) => service.mode !== 'disabled' && service.status === 'missing').length
+          }
           tasks={tasks}
         />
       </PageBody>

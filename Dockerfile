@@ -95,8 +95,8 @@ COPY --from=builder /app/packages/mcp ./packages/mcp
 COPY --from=builder /app/packages/agent-plugins ./packages/agent-plugins
 COPY --from=builder /app/skills ./skills
 
-RUN mkdir -p /stackarr-state /stackarr-config /stackarr-workspace \
-    && chown -R node:node /app /opt/streamrip /stackarr-state /stackarr-config /stackarr-workspace
+RUN mkdir -p /stackarr-links /stackarr-state /stackarr-config /stackarr-workspace \
+    && chown -R node:node /stackarr-links /app /opt/streamrip /stackarr-state /stackarr-config /stackarr-workspace
 
 EXPOSE 7777
 
