@@ -21,7 +21,9 @@ With either managed provider the service and container are both called `vpn`. WA
 | --- | --- |
 | `vpn` | Connects to the provider and shares its network with the selected apps. |
 | `warp-resolver-init` | Prepares the WARP name lookup file once. An exit code of 0 is normal. |
-| `privacy-private` and `privacy-bridge` | Connect Prowlarr to enabled local apps and the managed database when needed. They are not extra VPNs. |
+| `privacy-private` and `privacy-bridge` | Connect Prowlarr to local apps and PostgreSQL. They are not extra VPNs. |
+
+For PostgreSQL running on the Docker host, use `host.docker.internal` with Docker's explicit `host-gateway` mapping and the configured database port (1024–65535). The bridge connects only to that socket. Stackarr does not open the whole local network to VPN traffic. Arbitrary external database hosts are not supported by this route.
 
 Older custom WARP setups may have a separate network keeper and VPN client using the same image. Both are necessary in that layout. Do not remove one, rename services by hand or reuse an active device registration. The managed setup is not an in-place conversion. If `vpn` is already taken, identify its owner before continuing.
 

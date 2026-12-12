@@ -83,6 +83,28 @@ class RoutingTests(unittest.TestCase):
                          {'qbittorrent', 'prowlarr', 'flaresolverr'})
         self.assertEqual(len(model['services']['vpn']['ports']), 3)
 
+    def test_host_database_stays_behind_fixed_private_link(self):
+        source = fixture()
+        app = source['services']['prowlarr']
+        app['environment'].update({'Prowlarr__Postgres__Host': 'host.docker.internal',
+                                   'Prowlarr__Postgres__Port': '5544'})
+        app['extra_hosts'] = ['host.docker.internal=host-gateway']
+        source['services']['other'] = {'image': 'example/app:1', 'extra_hosts': app['extra_hosts'] * 2}
+        result = self.run_cli(source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        model = json.loads(result.stdout)
+        services = model['services']
+        self.assertNotIn('extra_hosts', services['prowlarr'])
+        for name in ('privacy-bridge', 'other'):
+            self.assertEqual(services[name]['extra_hosts'], {'host.docker.internal': 'host-gateway'})
+        self.assertEqual(services['vpn']['extra_hosts']['host.docker.internal'], '127.77.0.6')
+        self.assertEqual(json.loads(services['privacy-bridge']['command'][-1]),
+                         {'host.docker.internal': ['127.77.0.6', 5544]})
+        self.assertNotIn('configs', services['prowlarr'])
+        for hosts in ([], ['host.docker.internal=8.8.8.8'], app['extra_hosts'] + ['extra=host-gateway']):
+            app['extra_hosts'] = hosts
+            self.assertNotEqual(self.run_cli(source).returncode, 0)
+
     def test_rejects_unsafe_topologies_without_leaking_secret(self):
         base = fixture()
         scenarios = []
@@ -137,6 +159,9 @@ class RoutingTests(unittest.TestCase):
                     gateway = services['vpn']
                     self.assertEqual(gateway['container_name'], 'vpn')
                     self.assertNotIn('warp', services)
+                    self.assertNotIn('warp-network', services)
+                    self.assertEqual([name for name, service in services.items() if
+                                      service['image'].startswith(('cloudflare/mesh:', 'qmcgaw/gluetun:'))], ['vpn'])
                     self.assertNotIn('privacy-gateway', services)
                     self.assertEqual(gateway['labels']['io.stackarr.privacy.provider'], provider)
                     self.assertEqual({p['target'] for p in gateway['ports']}, {9091 if client == 'transmission' else 8081, 9696, 8191})
@@ -147,6 +172,9 @@ class RoutingTests(unittest.TestCase):
                     self.assertNotIn('network_mode', services['sonarr'])
                     self.assertNotIn('network_mode', services['stackarr'])
                     self.assertIn('database', services['privacy-bridge']['command'][-1])
+                    self.assertIn('flaresolverr=127.0.0.1', gateway['extra_hosts'])
+                    self.assertIn('database=127.77.0.6', gateway['extra_hosts'])
+                    self.assertIn('sonarr=127.77.0.1', gateway['extra_hosts'])
                     self.assertNotIn('network_mode', services['privacy-bridge'])
                     self.assertEqual(services['privacy-private']['network_mode'], 'service:vpn')
                     if client == 'transmission':

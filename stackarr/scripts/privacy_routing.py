@@ -16,6 +16,7 @@ FORBIDDEN = {'privileged', 'cap_add', 'devices', 'network_mode', 'pid', 'ipc',
              'extra_hosts', 'dns_search', 'dns_opt', 'sysctls', 'volumes_from',
              'external_links', 'links', 'network_mode', 'use_api_socket'}
 IMAGE = 'qmcgaw/gluetun:v3.41.3'
+HELPER_IMAGE = 'python:3.12.16-alpine'
 
 
 class Refused(ValueError):
@@ -84,6 +85,8 @@ def warp_gateway(model, apps, ports, mdm):
     model['volumes'].pop('warp-official-state', None)
     model['volumes'].pop('warp-resolver', None)
     model['volumes']['privacy-resolver'] = {}
+    # The network-disabled initializer only needs a shell, not another VPN image.
+    services['warp-resolver-init']['image'] = HELPER_IMAGE
     services['warp-resolver-init']['volumes'] = [
         {'type': 'volume', 'source': 'privacy-resolver', 'target': '/resolver'}]
     model.get('secrets', {}).pop('warp-mdm', None)
@@ -130,25 +133,27 @@ def private_links(model, apps):
     pg = services['prowlarr'].get('environment', {})
     host = pg.get('Prowlarr__Postgres__Host', '')
     port = str(pg.get('Prowlarr__Postgres__Port', ''))
-    if (host or port) and (host != 'database' or port != '5432' or 'database' not in services):
+    local = host == 'host.docker.internal'
+    if local:
+        if not re.fullmatch('[1-9][0-9]{3,4}', port) or not 1024 <= int(port) <= 65535:
+            raise Refused('invalid host PostgreSQL port')
+    elif (host or port) and (host != 'database' or port != '5432' or 'database' not in services):
         raise Refused('expected managed PostgreSQL')
     targets = {'sonarr': 8989, 'sonarr4k': 8989, 'radarr': 7878, 'radarr4k': 7878, 'lidarr': 8686}
     if host:
-        targets['database'] = 5432
-    peers = {name: [f'127.77.0.{i}', port] for i, (name, port) in enumerate(targets.items(), 1) if name in services}
-    # Keep name lookups local. Neither a subnet exception nor Docker DNS is
-    # required in the VPN namespace, including with the shared database.
-    if peers or 'flaresolverr' in apps:
-        hosts = '127.0.0.1 localhost ' + ' '.join(apps) + '\n::1 localhost\n'
-        hosts += ''.join(f'{ip} {name}\n' for name, (ip, _) in peers.items())
-        model.setdefault('configs', {})['privacy-hosts'] = {'content': hosts}
-        services['prowlarr'].setdefault('configs', []).append({'source': 'privacy-hosts', 'target': '/etc/hosts'})
+        targets[host] = int(port)
+    peers = {name: (f'127.77.0.{i}', port) for i, (name, port) in enumerate(targets.items(), 1)
+             if name in services or name == host}
+    # Docker uses the network owner's hosts file for all joiners. A config
+    # targeting /etc/hosts on Prowlarr alone can render but never be mounted.
+    hosts = {name: '127.0.0.1' for name in apps}
+    hosts.update({name: ip for name, (ip, _) in peers.items()})
     if not peers:
-        return
+        return hosts
     model.setdefault('volumes', {})['privacy-links'] = {}
     script = Path(__file__).with_name('privacy_peer.py').read_text()
     for side in ('bridge', 'private'):
-        helper = {'image': 'python:3.12.16-alpine', 'entrypoint': ['python3', '-IB', '-c'],
+        helper = {'image': HELPER_IMAGE, 'entrypoint': ['python3', '-IB', '-c'],
                   'command': [script, side, json.dumps(peers)], 'restart': 'no', 'read_only': True,
                   'cap_drop': ['ALL'], 'security_opt': ['no-new-privileges:true'], 'tmpfs': ['/tmp'],
                   'volumes': [{'type': 'volume', 'source': 'privacy-links', 'target': '/links', 'read_only': side == 'private'}],
@@ -156,8 +161,11 @@ def private_links(model, apps):
         if side == 'private':
             helper['network_mode'] = 'service:vpn'
             helper['depends_on'] = {name: {'condition': 'service_healthy'} for name in ('vpn', 'privacy-bridge')}
+        elif local:
+            helper['extra_hosts'] = {'host.docker.internal': 'host-gateway'}
         services['privacy-' + side] = helper
     services['prowlarr']['depends_on']['privacy-private'] = {'condition': 'service_healthy'}
+    return hosts
 
 
 def compile_model(source, env):
@@ -194,6 +202,9 @@ def compile_model(source, env):
     ports = []
     for name in apps:
         app = svcs[name]
+        if name == 'prowlarr' and app.get('environment', {}).get('Prowlarr__Postgres__Host') == 'host.docker.internal':
+            if app.pop('extra_hosts', None) != ['host.docker.internal=host-gateway']:
+                raise Refused('expected only the explicit Docker host gateway')
         ports.append(management(app, name))
         if app.get('depends_on') or app.get('extra_hosts') or app.get('dns') and name not in ('prowlarr', 'flaresolverr'):
             raise Refused('unsupported workload dependency or DNS')
@@ -226,14 +237,22 @@ def compile_model(source, env):
         app['restart'] = 'no'
     if len({str(p['published']) for p in ports}) != len(ports):
         raise Refused('conflicting management ports')
-    private_links(model, apps)
+    hosts = private_links(model, apps)
+    # Compose emits the host gateway in list form but can require a mapping
+    # when reading the resolved JSON back. Preserve unrelated entries as-is.
+    for service in svcs.values():
+        entries = service.get('extra_hosts')
+        if isinstance(entries, list) and entries and all(v == 'host.docker.internal=host-gateway' for v in entries):
+            service['extra_hosts'] = {'host.docker.internal': 'host-gateway'}
     if provider == 'warp':
         svcs['vpn'] = warp_gateway(model, apps, ports, path)
+        svcs['vpn']['extra_hosts'] = hosts
         return model
     # No FIREWALL_OUTBOUND_SUBNETS, no host mode, no peer ports. Gluetun's
     # firewall owns the bridge interface, including during VPN reconnect.
     svcs['vpn'] = {
         'container_name': 'vpn', 'image': IMAGE, 'restart': 'unless-stopped',
+        'extra_hosts': hosts,
         'labels': {'io.stackarr.privacy.provider': 'gluetun',
                    'io.stackarr.privacy.gateway': 'gluetun'},
         'cap_drop': ['ALL'], 'cap_add': ['NET_ADMIN', 'NET_RAW', 'CHOWN', 'SETUID', 'SETGID'],
