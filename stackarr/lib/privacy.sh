@@ -1,0 +1,62 @@
+# Sourced by stackarr_compose after loading authoritative runtime config.
+# Never persist a resolved model: it contains passwords, and an old snapshot
+# could override a later stack-wide credential rotation.
+privacy_compose() (
+    set -eo pipefail
+    local project_dir="$1" compose_file="$2" action="$3" item profile model
+    shift 3
+    local opts=(--project-name "${COMPOSE_PROJECT_NAME:-stackarr}" --project-directory "$project_dir")
+    local sources=(-f "$compose_file") profiles=() command_args=()
+    if [[ -n "${STACKARR_STORAGE_POLICY:-}" ]]; then
+        sources+=(-f "$project_dir/storage-override.json")
+    fi
+    while IFS= read -r profile; do
+        profiles+=("$profile")
+    done < <(compose_profile_args)
+    case "$PRIVACY_PROVIDER" in
+        warp) profiles+=(--profile warp-manual) ;;
+        gluetun) ;;
+        *) fail 'Unknown privacy provider. Refusing direct startup.' ;;
+    esac
+    export PRIVACY_PROVIDER STATE_ROOT COMPOSE_PROJECT_NAME PREFERRED_TORRENT_CLIENT ENABLE_FLARESOLVERR
+    # Do not let the selected service's --no-deps optimization bypass a
+    # gateway health dependency during updates or partial service repairs.
+    while [[ "${1:-}" == --profile ]]; do shift 2; done
+    for item in "$@"; do
+        [[ "$item" != --no-deps ]] || continue
+        command_args+=("$item")
+    done
+    if ! model="$(docker compose "${opts[@]}" "${sources[@]}" "${profiles[@]}" config --format json |
+        python3 -IB "$ROOT_DIR/scripts/privacy_routing.py")" || [[ -z "$model" ]]; then
+        fail 'Privacy routing could not be prepared. Refusing to use a direct connection.'
+    fi
+    if [[ "$action" == up || "$action" == create || "$action" == run ]]; then
+        # Validate the final input before making any account changes.
+        printf '%s' "$model" | docker compose "${opts[@]}" -f - "${profiles[@]}" config --quiet ||
+            fail 'Invalid privacy configuration. Startup cancelled.'
+        case "$PRIVACY_PROVIDER" in
+            warp)
+                export CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
+                python3 -IB "$ROOT_DIR/scripts/privacy_cloudflare.py" ensure || fail 'Cloudflare enrollment failed. Startup cancelled.'
+                ;;
+            gluetun)
+                export GLUETUN_WIREGUARD_CONFIG
+                python3 -IB "$ROOT_DIR/scripts/privacy_wireguard.py" install || fail 'Invalid WireGuard configuration. Startup cancelled.'
+                # A replaced bind file otherwise leaves a running gateway on the old inode.
+                model="$(printf '%s' "$model" | python3 -IB -c '
+import json, os, sys
+data = json.load(sys.stdin)
+profile = os.stat(os.path.join(os.environ["STATE_ROOT"], "privacy", "gluetun", "wg0.conf"))
+for service in data["services"].values():
+    if service.get("network_mode") == "service:vpn" or service.get("labels", {}).get("io.stackarr.privacy.gateway"):
+        service.setdefault("labels", {})["io.stackarr.privacy.revision"] = f"{profile.st_ino}-{profile.st_mtime_ns}"
+print(json.dumps(data))')" || fail 'Cannot verify the saved WireGuard profile.'
+                ;;
+        esac
+        if [[ "$action" == up || "$action" == create ]]; then
+            migrate_legacy_image_volumes || fail 'Cannot prepare existing service data.'
+        fi
+    fi
+    unset GLUETUN_WIREGUARD_CONFIG CLOUDFLARE_API_TOKEN
+    printf '%s' "$model" | docker compose "${opts[@]}" -f - "${profiles[@]}" "${command_args[@]}"
+)

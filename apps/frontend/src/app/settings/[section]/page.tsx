@@ -115,7 +115,9 @@ export default async function SettingsSectionPage({ params }: { params: Promise<
         )}
         {section === 'connect' && (
           <Panel title="Cloudflare and Public Access">
-            <WarpVpnStatus status={warpConfigurationStatus(env)} />
+            {(env.ENABLE_WARP === 'true' || env.WARP_MDM_FILE) && (
+              <WarpVpnStatus status={warpConfigurationStatus(env)} />
+            )}
             <CloudflareSyncPanel />
             <SettingsEditor
               key={[

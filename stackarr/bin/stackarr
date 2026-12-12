@@ -166,6 +166,22 @@ case "$cmd" in
         fi
         exec "$ROOT_DIR/scripts/cloudflare.sh" "$@"
         ;;
+    privacy)
+        [[ $# == 2 && "$2" == check ]] || fail 'Usage: stackarr privacy check'
+        load_env
+        case "${PRIVACY_PROVIDER:-off}" in
+            warp)
+                export CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID STATE_ROOT COMPOSE_PROJECT_NAME
+                exec python3 -IB "$ROOT_DIR/scripts/privacy_cloudflare.py" check
+                ;;
+            gluetun)
+                printf '%s' "${GLUETUN_WIREGUARD_CONFIG:-}" | python3 -IB "$ROOT_DIR/scripts/privacy_wireguard.py" check
+                ok 'WireGuard file validated. This is not a connection test.'
+                ;;
+            off) ok 'Managed privacy is off.' ;;
+            *) fail 'Unknown privacy provider.' ;;
+        esac
+        ;;
     warp)
         shift || true
         exec /bin/bash "$ROOT_DIR/scripts/warp.sh" "$@"
@@ -343,6 +359,7 @@ Stackarr commands:
   stackarr plex-check
   stackarr portless apply|install|status|uninstall
   stackarr cloudflare install|start|stop|status|delete|uninstall
+  stackarr privacy check  (check saved provider settings without applying them)
   stackarr warp start  (standalone VPN, existing device only)
   stackarr startup install|uninstall
   stackarr backup install|uninstall|permissions|run|postgres status|test|run|run-due|export --output PATH

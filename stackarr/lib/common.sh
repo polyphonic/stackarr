@@ -477,7 +477,7 @@ import sys
 
 env_file = sys.argv[1]
 include = re.compile(
-    r"^(APP_ROOT|CONFIG_ROOT|STATE_ROOT|LOG_ROOT|MEDIA_ROOT|MEDIA_PATH_LAYOUT|CONTAINER_.*|MUSIC_ROOT|DOWNLOADS_ROOT|TORRENT_ARCHIVE_ROOT|BOOKS_ROOT|GAMES_ROOT|BACKUP_ROOT|BACKUP_STAGING_ROOT|"
+    r"^(PRIVACY_PROVIDER|APP_ROOT|CONFIG_ROOT|STATE_ROOT|LOG_ROOT|MEDIA_ROOT|MEDIA_PATH_LAYOUT|CONTAINER_.*|MUSIC_ROOT|DOWNLOADS_ROOT|TORRENT_ARCHIVE_ROOT|BOOKS_ROOT|GAMES_ROOT|BACKUP_ROOT|BACKUP_STAGING_ROOT|"
     r"COMPOSE_PROJECT_NAME|TIMEZONE|PUID|PGID|USERNAME|PASSWORD|USER_EMAIL|PREFERRED_TORRENT_CLIENT|"
     r"STACKARR_.*|ENABLE_.*|PLEX_.*|JELLYFIN_.*|BOOKORBIT_.*|IMMICH_.*|ROMM_.*|QUESTARR_.*|YOUTARR_.*|DATABASE_.*|SEERR_.*|PULSARR_.*|TDARR_.*|MAINTAINERR_.*|CLEANUPARR_.*|MOSQUITTO_.*|HOMEASSISTANT_.*|FRIGATE_.*|AGREGARR_.*|TRACEARR_.*|BAZARR_.*|"
     r"PROWLARR_.*|RADARR.*|SONARR.*|LIDARR_.*|TIDARR_.*|TINYMEDIAMANAGER_.*|"
@@ -821,18 +821,20 @@ load_env() {
     : "${USERNAME:=admin}"
     : "${PASSWORD:=}"
     : "${USER_EMAIL:=}"
-    : "${TRANSMISSION_PASSWORD:=$PASSWORD}"
-    : "${QBITTORRENT_PASSWORD:=$PASSWORD}"
-    : "${PROWLARR_PASSWORD:=$PASSWORD}"
-    : "${RADARR_PASSWORD:=$PASSWORD}"
-    : "${RADARR4K_PASSWORD:=$PASSWORD}"
-    : "${SONARR_PASSWORD:=$PASSWORD}"
-    : "${SONARR4K_PASSWORD:=$PASSWORD}"
-    : "${LIDARR_PASSWORD:=$PASSWORD}"
-    : "${BAZARR_PASSWORD:=$PASSWORD}"
-    : "${PULSARR_PASSWORD:=$PASSWORD}"
-    : "${BOOKORBIT_PASSWORD:=$PASSWORD}"
-    : "${TINYMEDIAMANAGER_PASSWORD:=$PASSWORD}"
+    # Legacy per-service overrides are not independent managed credentials.
+    # Never let a stale value or a redacted preview override the global login.
+    TRANSMISSION_PASSWORD="$PASSWORD"
+    QBITTORRENT_PASSWORD="$PASSWORD"
+    PROWLARR_PASSWORD="$PASSWORD"
+    RADARR_PASSWORD="$PASSWORD"
+    RADARR4K_PASSWORD="$PASSWORD"
+    SONARR_PASSWORD="$PASSWORD"
+    SONARR4K_PASSWORD="$PASSWORD"
+    LIDARR_PASSWORD="$PASSWORD"
+    BAZARR_PASSWORD="$PASSWORD"
+    PULSARR_PASSWORD="$PASSWORD"
+    BOOKORBIT_PASSWORD="$PASSWORD"
+    TINYMEDIAMANAGER_PASSWORD="$PASSWORD"
     : "${TRANSMISSION_URL:=http://127.0.0.1:9091}"
     : "${QBITTORRENT_URL:=http://127.0.0.1:8081}"
     : "${PROWLARR_URL:=http://127.0.0.1:9696}"
@@ -1268,6 +1270,8 @@ load_env() {
     : "${SONARR_4K_CATEGORY:=tv-sonarr-uhd}"
     : "${LIDARR_CATEGORY:=lidarr}"
     : "${PLEX_BACKUP_MODE:=lite}"
+    : "${PRIVACY_PROVIDER:=off}"
+    export PRIVACY_PROVIDER
     : "${CLOUDFLARE_API_TOKEN:=}"
     : "${CLOUDFLARE_ACCOUNT_ID:=}"
     : "${CLOUDFLARE_ZONE_ID:=}"
@@ -1350,7 +1354,7 @@ from pathlib import Path
 
 target = Path(sys.argv[1])
 include = re.compile(
-    r"^(APP_ROOT|CONFIG_ROOT|STATE_ROOT|LOG_ROOT|MEDIA_ROOT|MEDIA_PATH_LAYOUT|CONTAINER_.*|MUSIC_ROOT|DOWNLOADS_ROOT|TORRENT_ARCHIVE_ROOT|BOOKS_ROOT|GAMES_ROOT|BACKUP_ROOT|BACKUP_STAGING_ROOT|"
+    r"^(PRIVACY_PROVIDER|APP_ROOT|CONFIG_ROOT|STATE_ROOT|LOG_ROOT|MEDIA_ROOT|MEDIA_PATH_LAYOUT|CONTAINER_.*|MUSIC_ROOT|DOWNLOADS_ROOT|TORRENT_ARCHIVE_ROOT|BOOKS_ROOT|GAMES_ROOT|BACKUP_ROOT|BACKUP_STAGING_ROOT|"
     r"COMPOSE_PROJECT_NAME|TIMEZONE|PUID|PGID|USERNAME|PASSWORD|USER_EMAIL|PREFERRED_TORRENT_CLIENT|"
     r"STACKARR_.*|ENABLE_.*|PLEX_.*|JELLYFIN_.*|BOOKORBIT_.*|IMMICH_.*|ROMM_.*|QUESTARR_.*|YOUTARR_.*|DATABASE_.*|SEERR_.*|PULSARR_.*|TDARR_.*|MAINTAINERR_.*|CLEANUPARR_.*|MOSQUITTO_.*|HOMEASSISTANT_.*|FRIGATE_.*|AGREGARR_.*|TRACEARR_.*|BAZARR_.*|"
     r"PROWLARR_.*|RADARR.*|SONARR.*|LIDARR_.*|TIDARR_.*|TINYMEDIAMANAGER_.*|"
@@ -2587,6 +2591,52 @@ stackarr_compose() {
     compose_file="$(stackarr_compose_file)"
     if [[ -n "${STACKARR_STORAGE_POLICY:-}" ]]; then
         storage_args=(-f "$project_dir/storage-override.json")
+    fi
+
+    # Only operations that can create a workload need its routed model. The
+    # database/controller bootstrap must remain independent of VPN setup.
+    local privacy_action='' privacy_target=false skip_profile=false
+    for argument in "$@"; do
+        if [[ "$skip_profile" == true ]]; then skip_profile=false; continue; fi
+        case "$argument" in
+            --profile) skip_profile=true ;;
+            --profile=*) ;;
+            up|create|run|pull|config|down|start|restart) privacy_action="$argument"; break ;;
+            *) break ;;
+        esac
+    done
+    if [[ -n "$privacy_action" ]]; then
+        for argument in "$@"; do
+            case "$argument" in
+                transmission|qbittorrent|prowlarr|flaresolverr|vpn|vpn-node|privacy-gateway) privacy_target=true ;;
+            esac
+        done
+        case "${!#}" in
+            database|database-init|stackarr) ;;
+            *) if [[ "$privacy_action" != start && "$privacy_action" != restart ]]; then privacy_target=true; fi ;;
+        esac
+    fi
+    if [[ -n "$privacy_action" && "$privacy_target" == true ]]; then
+        if [[ -f "${STATE_ROOT:-}/warp-routing-active/compose.json" && "$check_mounts" == true ]]; then
+            fail 'Existing custom VPN routing detected. Migrate it before applying managed routing.'
+        fi
+        if [[ "${PRIVACY_PROVIDER:-off}" != off ]]; then
+            [[ "$*" != *warp-manual* ]] || fail 'Do not start standalone WARP while managed privacy is configured.'
+            # Compose start/restart reuses an old network without applying the
+            # current model. Reconcile the named service and its dependencies.
+            if [[ "$privacy_action" == start || "$privacy_action" == restart ]]; then
+                case "${!#}" in
+                    transmission|qbittorrent|prowlarr|flaresolverr)
+                        stackarr_compose up -d --force-recreate "${!#}"
+                        return $? ;;
+                    *) fail 'Run stackarr up to reconcile the VPN before restarting apps.' ;;
+                esac
+            fi
+            # shellcheck source=privacy.sh
+            source "$ROOT_DIR/lib/privacy.sh"
+            privacy_compose "$project_dir" "$compose_file" "$privacy_action" "$@" || return 1
+            return 0
+        fi
     fi
 
     # Starting the standalone VPN must not stop unrelated legacy app containers

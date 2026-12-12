@@ -1944,12 +1944,29 @@ ensure_download_client() {
     local payload="$7"
     local existing_id=""
 
-    existing_id="$(json_id_by_name "$list_url" "$api_key" "$name" || true)"
-    if [[ -n "$existing_id" ]]; then
-        api_delete "$label existing client removed" "$delete_base_url/$existing_id" "$api_key" || true
+    if [[ "$name" == "Transmission" && ( -z "${USERNAME:-}" || -z "${TRANSMISSION_PASSWORD:-}" ) ]]; then
+        warn "$label skipped because the global login is missing"
+        return 1
     fi
 
-    api_post_json "$label" "$create_url" "$api_key" "$payload" || true
+    existing_id="$(json_id_by_name "$list_url" "$api_key" "$name" || true)"
+    if [[ -n "$existing_id" && "$name" == "Transmission" ]]; then
+        # Reconcile the managed login without deleting a working client first.
+        payload="$(python3 - "$payload" "$existing_id" <<'PY'
+import json
+import sys
+data = json.loads(sys.argv[1])
+data['id'] = int(sys.argv[2])
+print(json.dumps(data, separators=(',', ':')))
+PY
+)"
+        api_put_json "$label" "$delete_base_url/$existing_id" "$api_key" "$payload" || true
+    else
+        if [[ -n "$existing_id" ]]; then
+            api_delete "$label existing client removed" "$delete_base_url/$existing_id" "$api_key" || true
+        fi
+        api_post_json "$label" "$create_url" "$api_key" "$payload" || true
+    fi
 }
 
 ensure_notification() {

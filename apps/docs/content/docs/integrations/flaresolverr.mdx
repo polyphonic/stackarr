@@ -4,3 +4,13 @@ description: FlareSolverr integration overview for Stackarr.
 ---
 
 <ServiceIntegration slug="flaresolverr" />
+
+## How to tell whether it works
+
+FlareSolverr runs a browser for sites that ask Prowlarr to complete a web challenge. It does not provide the VPN. If the browser is down, some searches may fail even when downloads and other searches work.
+
+1. Check that **FlareSolverr** is running and, if using [managed privacy](./warp), attached to the VPN.
+2. In Prowlarr, open **Settings → Indexers → Indexer Proxies**. Test the FlareSolverr entry and check that its tags match the intended indexer.
+3. Test that indexer and confirm a browser request completed in the helper's logs. A normal search may not trigger a challenge. A successful proxy test alone does not prove that a particular site works.
+
+If ChromeDriver cannot start, check the browser startup logs and local browser communication first. Do not point the helper at a direct internet connection or disable the VPN firewall to work around a failed test.

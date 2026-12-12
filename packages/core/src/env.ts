@@ -2,6 +2,7 @@ import * as nodeCrypto from 'node:crypto';
 import * as nodeFs from 'node:fs';
 import { databaseExists, readJsonSetting, writeJsonSetting } from './database';
 import { validatePostgresBackupConfig } from './postgresBackup';
+import { validatePrivacyConfig } from './privacyConfig';
 
 export type InstallMode = 'disabled' | 'native' | 'docker';
 export type TorrentClient = 'transmission' | 'qbittorrent';
@@ -497,6 +498,8 @@ export const managedEnvDefaults: StackarrEnv = {
   JELLYFIN_IMAGE: 'lscr.io/linuxserver/jellyfin:latest',
   JELLYFIN_DOCKER_PORT: '8096',
 
+  PRIVACY_PROVIDER: 'off',
+  GLUETUN_WIREGUARD_CONFIG: '',
   CLOUDFLARE_API_TOKEN: '',
   CLOUDFLARE_ACCOUNT_ID: '',
   CLOUDFLARE_ZONE_ID: '',
@@ -580,6 +583,7 @@ export function writeEnvConfig(next: StackarrEnv): StackarrEnv {
     );
   }
   validatePostgresBackupConfig(merged);
+  validatePrivacyConfig(merged);
   if (merged.ROMM_WEB_SERVER_CONCURRENCY && !/^(?:[1-9]|1[0-6])$/.test(merged.ROMM_WEB_SERVER_CONCURRENCY)) {
     throw new Error('ROMM_WEB_SERVER_CONCURRENCY must be an integer from 1 to 16 or empty.');
   }
@@ -597,7 +601,7 @@ export function redactEnv(env: StackarrEnv): StackarrEnv {
   return Object.fromEntries(
     Object.entries(env).map(([key, value]) => [
       key,
-      key === 'STACKARR_PG_BACKUP_URL'
+      key === 'STACKARR_PG_BACKUP_URL' || key === 'GLUETUN_WIREGUARD_CONFIG' || key === 'CLOUDFLARE_API_TOKEN'
         ? value
           ? '********'
           : ''
@@ -655,7 +659,13 @@ export function isCredentialConfigKey(key: string) {
 export function isControlPlaneBoundaryConfigKey(key: string) {
   const normalized = key.toUpperCase();
 
-  return normalized.endsWith('_URL') || normalized.endsWith('_BIND_IP') || normalized.endsWith('_IMAGE');
+  return (
+    normalized === 'PRIVACY_PROVIDER' ||
+    normalized === 'CLOUDFLARE_ACCOUNT_ID' ||
+    normalized.endsWith('_URL') ||
+    normalized.endsWith('_BIND_IP') ||
+    normalized.endsWith('_IMAGE')
+  );
 }
 
 export function mergeEditableEnv(current: StackarrEnv, next: StackarrEnv): StackarrEnv {
@@ -687,6 +697,7 @@ export function mergeEditableEnv(current: StackarrEnv, next: StackarrEnv): Stack
   merged.TDARR_MEDIA_ROOT ||= merged.MEDIA_ROOT;
   if (flagValue(merged.ENABLE_TDARR)) merged.TDARR_API_KEY ||= `tapi_${nodeCrypto.randomBytes(24).toString('hex')}`;
   applyAppDependencyRules(merged);
+  applyAccessPasswordDefaults(merged);
   return merged;
 }
 
@@ -858,7 +869,9 @@ function applyAccessPasswordDefaults(env: StackarrEnv) {
   }
 
   for (const key of accessPasswordKeys) {
-    env[key] = env[key] || env.PASSWORD;
+    // Managed application logins share the global credential. Older per-app
+    // values (including redacted previews) must not survive a rotation.
+    env[key] = env.PASSWORD;
   }
 }
 
@@ -1152,6 +1165,7 @@ export function isSecretKey(key: string): boolean {
   const normalized = key.toUpperCase();
 
   return (
+    normalized === 'GLUETUN_WIREGUARD_CONFIG' ||
     secretKeys.some((fragment) => normalized.includes(fragment)) ||
     normalized === 'STACKARR_PG_BACKUP_URL' ||
     normalized === 'DATABASE_URL' ||

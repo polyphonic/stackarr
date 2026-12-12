@@ -581,6 +581,15 @@ export const stackarrToolCatalog: ToolCatalogEntry[] = [
     description: 'Send the opt-in telemetry heartbeat to the configured first-party endpoint.'
   },
   {
+    name: 'stackarr_get_privacy_status',
+    category: 'services',
+    scopes: ['services:read'],
+    risk: 'read',
+    enabledForLocalMcp: true,
+    remoteReadyDefault: false,
+    description: 'Read configured privacy provider and application attachment. This does not verify public egress.'
+  },
+  {
     name: 'stackarr_get_warp_vpn_status',
     category: 'services',
     scopes: ['services:read'],

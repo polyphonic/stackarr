@@ -1,27 +1,77 @@
 ---
-title: Cloudflare WARP VPN
-description: Run Cloudflare’s official WARP container with an existing device enrollment and understand what it does and does not protect.
+title: Download and search privacy
+description: Choose Cloudflare WARP, your own WireGuard provider through Gluetun, or a direct connection.
 ---
 
 <ServiceIntegration slug="warp" />
 
 Cloudflare WARP is an outbound VPN. **P2P privacy** is one reason to use a VPN: when a torrent client's peer and tracker connections travel through the tunnel, peers see the VPN exit address rather than your home IP. A VPN does not make you anonymous. Cloudflare still operates the tunnel.
 
-**This integration starts a standalone VPN worker. It does not route Transmission, qBittorrent or any other app through it.** Starting the worker does not change the host's default route. A connected WARP status is not evidence that a torrent client is protected. Stackarr does not offer a per-app kill switch in this release.
+## Choose privacy during setup
 
-## What you need
+Choose **Cloudflare WARP**, **Bring your own VPN**, or **Off**. Existing installs start with managed privacy off. Saving a choice does not move a running app. Pause downloads before changing providers. Run `stackarr privacy check`, then `stackarr up` and check the app list before resuming. Do not start the underlying Compose template directly: it does not apply managed routing.
+
+Stackarr routes the selected torrent client, Prowlarr and optional FlareSolverr. FlareSolverr helps solve website challenges. It is not needed for VPN privacy. Plex, the host, metadata lookups and requests followed independently by Sonarr or Radarr are outside this scope. A forwarded port on your router does not become an incoming port at a VPN exit.
+
+## What runs in Docker
+
+With either managed provider the service and container are both called `vpn`. WARP uses the Cloudflare image. Bring your own VPN uses Gluetun instead. You do not need to install both. Off does not require a VPN container.
+
+| Component | What it does |
+| --- | --- |
+| `vpn` | Connects to the provider and shares its network with the selected apps. |
+| `warp-resolver-init` | Prepares the WARP name lookup file once. An exit code of 0 is normal. |
+| `privacy-private` and `privacy-bridge` | Connect Prowlarr to enabled local apps and the managed database when needed. They are not extra VPNs. |
+
+Older custom WARP setups may have a separate network keeper and VPN client using the same image. Both are necessary in that layout. Do not remove one, rename services by hand or reuse an active device registration. The managed setup is not an in-place conversion. If `vpn` is already taken, identify its owner before continuing.
+
+The Docker host needs a tunnel device (`/dev/net/tun`). Managed WARP also requires cgroup v2 and nftables socket matching. If the gateway fails to start, leave transfers paused. Check the provider credentials, local port conflicts, gateway health and Docker host support. A failed change may leave the previous route running.
+
+## Cloudflare WARP
+
+Set up a [Cloudflare One organization](https://developers.cloudflare.com/cloudflare-one/setup/) first. A free plan is available. Cloudflare can require billing information. Use a scoped API token, **not** the Global API Key, a connector token or a WireGuard file. Stackarr reuses the account ID and API token saved for Cloudflare Tunnel. If you replace the shared token, preserve the permissions your other Cloudflare features need.
+
+| Account permission | Purpose |
+| --- | --- |
+| Access: Apps and Policies — Edit | Authorize only the dedicated enrollment identity. |
+| Access: Service Tokens — Edit | Create the enrollment credential. |
+| Zero Trust — Read | Inspect the organization and device profiles. |
+
+Scope the token to your account. VPN setup alone does not need zone DNS or Tunnel edits. The read check cannot prove write access. Applying the stack can change enrollment settings in that account. The VPN container receives its enrollment credential, not the account API token.
+
+## Bring your own VPN
+
+Export a full-tunnel WireGuard profile from your provider. Paste it into the private setup field. Gluetun runs the VPN. It does not include a VPN subscription. Use one peer, an IPv4 address and public numeric IPv4 endpoint, and `AllowedIPs = 0.0.0.0/0` (optionally also `::/0`). Profiles with scripts, multiple endpoints or OpenVPN directives are not supported. Gluetun manages DNS. Keep your runtime database, private files and backups secure. Switching off does not revoke or erase your credentials.
+
+## Check the result
+
+This preview supports Stackarr's built-in database and managed PostgreSQL. External Prowlarr database routes and pre-existing custom VPN deployments require a separate migration. Protected apps do not auto-start independently after a host reboot. Run `stackarr up` to check the gateway and bring them back. Do not start them individually on the default network. Renew the Cloudflare enrollment credential before its one-year expiry.
+
+**Attached** means the running app shares the configured network with a healthy VPN. It is not a test of the address seen by peers. Pending, unavailable or stopped is not confirmation of protection. The local MCP tool `stackarr_get_privacy_status` reports attachment without returning credentials.
+
+1. Check **Settings → Connect** for each app, then test the configured download client and Prowlarr connections in the Arr apps. Use the shared Stackarr login for Transmission, not the Cloudflare credential.
+2. Test a normal indexer in Prowlarr. If you use [FlareSolverr](./flaresolverr), test that browser path separately. It may not be used by a normal search.
+3. Check the public address from each routed app, not from the host. For WARP, a Cloudflare trace with `warp=on` or `warp=plus` checks that web request only. Use a trusted torrent IP check to verify what peers see before resuming private downloads.
+
+To switch, pause transfers and scheduled searches, save the new choice in **Settings → Connect**, run `stackarr privacy check` and `stackarr up`, then repeat the checks. If verification fails, leave activity paused and reapply the last working provider. **Off is not a private fallback.**
+
+## Standalone WARP for an existing device
+
+The separate `stackarr warp start` command starts only a standalone VPN worker. It does not route apps. Do not combine this manual mode with managed privacy.
+
+### What you need
 
 - The official, version-tagged `cloudflare/mesh:2026.10.0` container. Stackarr does not build a replacement WARP client image.
 - An existing Cloudflare One device enrollment and its private state. The device registration is different from a Cloudflare account API token or a fresh Mesh node token.
 - The matching device management file (`mdm.xml`), kept private on the Docker host and mounted read-only into the worker. Do not paste its contents into a dashboard, an MCP client, or a support request.
 
-## Reuse an enrollment
+### Reuse an enrollment
 
 For a migration, stop the old worker before connecting the new one. Use a separate working copy of the device state and retain the original for rollback. Never bring both workers online with the same registration. Check that Cloudflare reports the same device and the expected policy after the switch. This path does not create a new Mesh node, rotate a credential, or grant the worker access to your account API token.
 
-For a new installation without a registered device, see Cloudflare's [headless device enrollment guide](https://developers.cloudflare.com/cloudflare-one/tutorials/deploy-client-headless-linux/). To register a Mesh gateway rather than reuse a device, see the [official Mesh container guide](https://developers.cloudflare.com/mesh/guides/run-mesh-in-containers/). These are different enrollment flows; Stackarr does not perform either one automatically.
+For details see Cloudflare's [headless device enrollment guide](https://developers.cloudflare.com/cloudflare-one/tutorials/deploy-client-headless-linux/). Registering a [Mesh gateway](https://developers.cloudflare.com/mesh/guides/run-mesh-in-containers/) is a different operation.
 
-## Start and inspect the worker
+### Start and inspect the worker
 
 On the Docker host, pull `cloudflare/mesh:2026.10.0`. Set `WARP_MDM_FILE` to the absolute path of the owner-private management file and `WARP_STATE_VOLUME` to the name of the existing Docker volume containing the verified device registration. Do not use a new, empty volume. Stop any other worker using the same device, including on other hosts.
 
