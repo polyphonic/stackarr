@@ -31,12 +31,19 @@ async def connect(reader, writer, target):
         else:
             host, port = target
             # Never forward to a public DNS answer, even after a service is removed.
-            addresses = await asyncio.get_running_loop().getaddrinfo(host, port, family=2, type=1)
-            ips = {item[4][0] for item in addresses}
+            if host == 'host.docker.internal':
+                # Use only Docker's explicit host-gateway entry. Never resolve
+                # this special name via DNS or grant a subnet exception.
+                rows = (line.partition('#')[0].split() for line in Path('/etc/hosts').read_text().splitlines())
+                ips = {row[0] for row in rows if host in row[1:] and ':' not in row[0]}
+            else:
+                addresses = await asyncio.get_running_loop().getaddrinfo(host, port, family=2, type=1)
+                ips = {item[4][0] for item in addresses}
             if len(ips) != 1:
                 return
             ip = ipaddress.ip_address(ips.pop())
-            if not any(ip in ipaddress.ip_network(block) for block in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')):
+            if not (host == 'host.docker.internal' and ip.is_private and not ip.is_unspecified) and not any(
+                    ip in ipaddress.ip_network(block) for block in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')):
                 return
             connection = asyncio.open_connection(str(ip), port)
         incoming, remote = await asyncio.wait_for(connection, 10)

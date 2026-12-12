@@ -6,8 +6,14 @@ import { composeProjectName, stackRoot } from './paths';
 import { cloudflareTokenSaved, privacyPermissions } from './privacyConfig';
 
 const execute = promisify(execFile);
-const inspect =
-  '{{json .Id}} {{json .HostConfig.NetworkMode}} {{json .State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{index .Config.Labels "com.docker.compose.service"}} {{index .Config.Labels "io.stackarr.privacy.provider"}}|{{index .Config.Labels "io.stackarr.privacy.gateway"}}';
+// Health is absent on services without a Docker healthcheck. Missing labels
+// can render as "<no value>", so explicitly emit empty strings instead.
+const inspect = [
+  '{{json .Id}} {{json .HostConfig.NetworkMode}} {{json .State.Status}}',
+  '{{with index .State "Health"}}{{.Status}}{{else}}none{{end}}',
+  '{{index .Config.Labels "com.docker.compose.service"}}',
+  '{{with index .Config.Labels "io.stackarr.privacy.provider"}}{{.}}{{end}}|{{with index .Config.Labels "io.stackarr.privacy.gateway"}}{{.}}{{end}}'
+].join(' ');
 
 export type PrivacyContainer = {
   id: string;
