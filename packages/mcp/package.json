@@ -1,6 +1,6 @@
 {
   "name": "@stackarr/mcp",
-  "version": "0.3.0-alpha.27",
+  "version": "0.3.0-alpha.28",
   "bin": {
     "stackarr-mcp": "dist/index.js"
   },
