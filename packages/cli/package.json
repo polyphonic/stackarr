@@ -1,6 +1,6 @@
 {
   "name": "@stackarr/cli",
-  "version": "0.3.0-alpha.29",
+  "version": "0.3.0-alpha.30",
   "bin": {
     "stackarr": "./bin/stackarr"
   },
