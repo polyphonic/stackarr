@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.3.0-alpha.30](https://github.com/polyphonic/stackarr/compare/v0.3.0-alpha.29...v0.3.0-alpha.30) (2026-12-13)
+
+
+### Fixed
+
+* **controller:** integrate task history and health probe corrections ([02e8eb4](https://github.com/polyphonic/stackarr/commit/02e8eb4c1a9aa3e4b879dea0fd56c333810cc33d))
+* **controller:** recover guarded startup, task history and health probes ([3123eb0](https://github.com/polyphonic/stackarr/commit/3123eb0b7da027dde17d26c376d7e0e7f058b290))
+* **health:** allow slower probes and distinguish login outages ([89a081a](https://github.com/polyphonic/stackarr/commit/89a081a2d66c85b5394843b27eaac1aed9e3b4bb))
+* **startup:** recover interrupted containers under the storage lock ([24310d7](https://github.com/polyphonic/stackarr/commit/24310d705dbbf1ca4a8de5ca07249d632d527b39))
+* **tasks:** restore PostgreSQL action history and native logging ([f7bc49a](https://github.com/polyphonic/stackarr/commit/f7bc49ae197965022b13a9fd242da6cba61ceb5e))
+
+
+### Documentation
+
+* **maintainerr:** integrate the current documentation URL ([#135](https://github.com/polyphonic/stackarr/issues/135)) ([6cdcf7e](https://github.com/polyphonic/stackarr/commit/6cdcf7ee99cd7a815d1f32d4365cb1c5702a65c3))
+
 ## [0.3.0-alpha.29](https://github.com/polyphonic/stackarr/compare/v0.3.0-alpha.28...v0.3.0-alpha.29) (2026-12-12)
 
 
