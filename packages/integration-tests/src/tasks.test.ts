@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile as execFileCallback } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -18,6 +18,101 @@ function sqliteTestEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   delete env.STACKARR_LOG_DATABASE_URL;
   return env;
 }
+
+test('Postgres action history retains full output and review state beyond one MiB', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'stackarr-task-output-'));
+  try {
+    // Use a real child process so the stdout limit applies to the aggregate, not each task.
+    await writeFile(
+      path.join(root, 'psql'),
+      `#!/usr/bin/env node
+const sql = require('node:fs').readFileSync(0, 'utf8');
+if (sql.includes('json_agg')) {
+  if (process.env.FAIL_HISTORY_READ) process.exit(1);
+  process.stdout.write(JSON.stringify(['failed', 'blocked', 'completed'].map((status, i) => ({
+    id: String(i), command_name: 'Backup', command_label: 'Backup', status,
+    queued_at: '2026-01-01T00:00:00.000Z', output: 'x'.repeat(500000) + i,
+    reviewed_at: i === 1 ? '2026-01-02T00:00:00.000Z' : null
+  }))));
+}
+`,
+      { mode: 0o700 }
+    );
+    const { stdout } = await execFile(
+      process.execPath,
+      [
+        '--import',
+        tsxLoader,
+        '--input-type=module',
+        '-e',
+        `const { readTasks } = await import('./packages/core/src/tasks.ts');
+         console.log(JSON.stringify(readTasks().map(t => [t.status, t.output.length, t.output.at(-1), !!t.reviewedAt])));
+         process.env.FAIL_HISTORY_READ = '1';
+         const { default: assert } = await import('node:assert/strict');
+         assert.throws(readTasks, /Postgres task history could not be read/);`
+      ],
+      {
+        cwd: repoRoot,
+        env: {
+          ...sqliteTestEnv(),
+          PATH: `${root}${path.delimiter}${process.env.PATH}`,
+          STACKARR_REPO_ROOT: root,
+          STACKARR_DATABASE_MODE: 'postgres',
+          STACKARR_DATABASE_URL: 'postgres://localhost:1/fixture'
+        }
+      }
+    );
+    assert.deepEqual(JSON.parse(stdout), [
+      ['failed', 500001, '0', false],
+      ['blocked', 500001, '1', true],
+      ['completed', 500001, '2', false]
+    ]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('task logger uses the published database endpoint only on the host', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'stackarr-task-logger-'));
+  try {
+    await writeFile(
+      path.join(root, 'psql'),
+      `#!/usr/bin/env node
+require('node:fs').readFileSync(0);
+const args = process.argv.slice(2);
+require('node:fs').appendFileSync(process.env.PROBE, args[1] + ':' + args[3] + '\\n');
+`,
+      { mode: 0o700 }
+    );
+    for (const [runtime, host, expected] of [
+      ['host', 'database', '127.0.0.1:5544'],
+      ['host', 'db.internal', 'localhost:5545'],
+      ['docker', 'database', 'database:5432'],
+      ['docker-updater', 'db.internal', 'db.internal:5432'],
+      ['host', 'remote.example', 'remote.example:5432']
+    ] as const) {
+      const probe = path.join(root, `${runtime}-${host}`);
+      const env = {
+        ...sqliteTestEnv(),
+        PATH: `${root}${path.delimiter}${process.env.PATH}`,
+        PROBE: probe,
+        STACKARR_RUNTIME: runtime,
+        STACKARR_DATABASE_URL: `postgresql://${host}:5432/fixture`,
+        DATABASE_HOST_PORT: '5544',
+        POSTGRES_DEPLOYMENT_MODE: host === 'database' ? 'bundled' : 'independent',
+        POSTGRES_HOST: 'db.internal',
+        POSTGRES_PORT: '5432',
+        POSTGRES_HOST_ADDRESS: 'localhost',
+        POSTGRES_HOST_PORT: '5545'
+      };
+      await execFile(process.execPath, ['stackarr/scripts/task-log.cjs', 'create'], { cwd: repoRoot, env });
+      const endpoints = (await readFile(probe, 'utf8')).trim().split('\n');
+      assert.deepEqual([...new Set(endpoints)], [expected]);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test('controller restart fails only orphaned queued and running tasks', async () => {
   const { interruptedTasksAfterControllerRestart } = await import('../../core/src/tasks.ts');
