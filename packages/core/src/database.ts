@@ -344,7 +344,7 @@ export function updateAgentActivityRow(id: string, patch: Partial<AgentActivityR
 
 export function readTaskRows(): StackarrTask[] | undefined {
   if (postgresConfigured('main')) {
-    return readPostgresTasks() ?? [];
+    return readPostgresTasks();
   }
 
   try {
@@ -927,18 +927,24 @@ export async function readHomeTaskRows() {
   return result.rows.map(taskFromDbRow);
 }
 
-function readPostgresTasks(): StackarrTask[] | undefined {
+function readPostgresTasks(): StackarrTask[] {
   if (!migratePostgres('main')) {
-    return undefined;
+    throw new Error('Postgres task store is unavailable.');
   }
 
   try {
+    // Up to 100 complete command logs share one stdout buffer. Keep the larger limit local to history.
     const value = runPsql(
-      `select coalesce(json_agg(row_to_json(items)), '[]'::json) from (${postgresTaskQuery(false)}) items;`
+      `select coalesce(json_agg(row_to_json(items)), '[]'::json) from (${postgresTaskQuery(false)}) items;`,
+      {},
+      true,
+      'main',
+      16 * 1024 * 1024
     );
-    return (JSON.parse(value || '[]') as TaskDbRow[]).map(taskFromDbRow);
+    return (JSON.parse(value) as TaskDbRow[]).map(taskFromDbRow);
   } catch {
-    return undefined;
+    // Do not expose psql output or let a failed read look like an empty store during migration.
+    throw new Error('Postgres task history could not be read.');
   }
 }
 
@@ -1200,7 +1206,8 @@ function runPsql(
   sql: string,
   variables: Record<string, string> = {},
   tuplesOnly = true,
-  target: StackarrDatabaseTarget = 'main'
+  target: StackarrDatabaseTarget = 'main',
+  maxBuffer?: number
 ) {
   const connection = parsePostgresUrl(target);
   const queryArgs = [
@@ -1220,7 +1227,7 @@ function runPsql(
   return execFileSync(
     'psql',
     ['-h', connection.host, '-p', connection.port, '-U', connection.user, '-d', connection.database, ...queryArgs],
-    { encoding: 'utf8', env, input: sql, stdio: ['pipe', 'pipe', 'pipe'] }
+    { encoding: 'utf8', env, input: sql, stdio: ['pipe', 'pipe', 'pipe'], ...(maxBuffer ? { maxBuffer } : {}) }
   ).trim();
 }
 

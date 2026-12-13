@@ -8,6 +8,16 @@ import { test } from 'node:test';
 const script = path.resolve(import.meta.dirname, '../../../stackarr/scripts/startup-existing.sh');
 const up = path.resolve(import.meta.dirname, '../../../stackarr/scripts/up.sh');
 
+test('guarded boot recovery replays mixed and fully interrupted projects offline', () => {
+  const result = spawnSync(
+    'python3',
+    ['-B', '-m', 'unittest', 'discover', '-s', path.dirname(script), '-p', 'test_boot_recovery.py'],
+    { encoding: 'utf8', timeout: 120_000 }
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /Ran [1-9]\d* tests/);
+});
+
 test('login preserves existing containers and refuses stopped, absent, or invalid projects', () => {
   const root = mkdtempSync(path.join(tmpdir(), 'stackarr-login-'));
   const bin = path.join(root, 'bin');

@@ -5,6 +5,28 @@ const { appendTaskOutput, patchTask, upsertTask } = require('./stackarr-db.cjs')
 const action = process.argv[2];
 const args = process.argv.slice(3);
 
+// Native workers inherit the controller's container URL. Translate only the
+// configured service endpoint, in this process, before any task writes.
+function useHostTaskDatabase(env) {
+  if (!env.STACKARR_DATABASE_URL || ['docker', 'docker-updater'].includes(env.STACKARR_RUNTIME)) return;
+  const url = new URL(env.STACKARR_DATABASE_URL);
+  const independent = env.POSTGRES_DEPLOYMENT_MODE === 'independent';
+  const service = independent ? env.POSTGRES_HOST : 'database';
+  const servicePort = independent ? env.POSTGRES_PORT : '5432';
+  if (url.hostname !== service || (url.port || '5432') !== servicePort) return;
+
+  const host = independent ? env.POSTGRES_HOST_ADDRESS : '127.0.0.1';
+  const port = independent ? env.POSTGRES_HOST_PORT : env.DATABASE_HOST_PORT || '5433';
+  if (!host || !/^[a-zA-Z0-9._:-]+$/.test(host) || !/^\d{1,5}$/.test(port) || +port < 1 || +port > 65535) {
+    throw new Error('Invalid task database host endpoint');
+  }
+  url.hostname = host.includes(':') ? `[${host}]` : host;
+  url.port = port;
+  env.STACKARR_DATABASE_URL = url.toString();
+}
+
+useHostTaskDatabase(process.env);
+
 function option(name, fallback) {
   const index = args.indexOf(name);
   if (index === -1) {

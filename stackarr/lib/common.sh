@@ -423,6 +423,15 @@ load_postgres_runtime_config() {
         load_postgres_runtime_config_in_container
         return $?
     fi
+    # The Compose exec helpers prepare generated files. Login must not render
+    # anything, and the enrolled database may itself need recovery first.
+    if [[ "${STACKARR_RUN_SOURCE:-}" == startup ]]; then
+        if load_postgres_runtime_config_from_host; then
+            export STACKARR_BOOT_DATABASE_READY=true
+            return 0
+        fi
+        return 1
+    fi
     load_postgres_runtime_config_through_app || \
         load_postgres_runtime_config_through_database || \
         load_postgres_runtime_config_from_host

@@ -80,8 +80,8 @@ class TransmissionRpcTimeoutError extends Error {
   }
 }
 
-export async function getTransmissionSessionStatus() {
-  const response = await transmissionRpc<{ version?: string; 'rpc-version'?: number }>('session-get');
+export async function getTransmissionSessionStatus(timeoutMs?: number) {
+  const response = await transmissionRpc<{ version?: string; 'rpc-version'?: number }>('session-get', {}, timeoutMs);
   return {
     version: response.arguments?.version,
     rpcVersion: response.arguments?.['rpc-version']

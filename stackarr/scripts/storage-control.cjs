@@ -498,7 +498,13 @@ if (require.main === module) {
   (async () => {
     const [command, file, arg] = process.argv.slice(2);
     if (!file || !path.isAbsolute(file)) throw new Error('An absolute internal policy path is required');
-    if (command === 'host-check') {
+    if (command === 'boot-check') {
+      const marker = enrollment(file);
+      if (marker?.phase !== 'ready' || marker.project !== arg || policy.readPolicy(file).project !== arg)
+        throw new Error('Storage enrollment does not match boot project');
+      checkHost(file);
+      await checkGuest(file);
+    } else if (command === 'host-check') {
       if (process.env.STACKARR_RUN_SOURCE === 'startup') {
         await require('./storage-startup.cjs').waitForStorageProof({
           host: () => checkHost(file),
