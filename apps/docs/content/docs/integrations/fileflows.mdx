@@ -1,0 +1,45 @@
+---
+title: FileFlows
+description: Run FileFlows as an optional movie and TV processor in Stackarr.
+---
+
+Enable **FileFlows** during setup or under **Stack → Apps** and apply the change. It is off by default. Stackarr uses `revenz/fileflows:stable` (override with `FILEFLOWS_IMAGE`) and starts the server with its built-in agent. Stackarr does not accept the EULA for you, create accounts or libraries, or install flows. A fresh install does not process files until you configure it. If you reuse FileFlows data, its enabled libraries may resume immediately. Finish setup in FileFlows and enable its authentication before sharing access.
+
+- Host: `http://127.0.0.1:19200` (`FILEFLOWS_WEB_PORT` changes the port, not the loopback bind).
+- Docker network: `http://fileflows:5000`.
+- Portless: `https://fileflows.stack` with the default suffix and scheme. Use the host's `stackarr portless apply` after enabling or changing the port. Use the loopback link until the host alias is ready.
+- Cloudflare: no route is created automatically. If you opt in, use a protected route only after securing FileFlows itself.
+
+## Folders
+
+| Host | Inside FileFlows |
+| --- | --- |
+| `MEDIA_ROOT/Movies` | `/data/Movies` |
+| `MEDIA_ROOT/TV Shows` | `/data/TV Shows` |
+| `CONFIG_ROOT/fileflows/data` | `/app/Data` |
+| `CONFIG_ROOT/fileflows/logs` | `/app/Logs` |
+| `CONFIG_ROOT/fileflows/common` | `/app/common` |
+| `APP_ROOT/cache/fileflows` | `/temp` |
+
+Both media folders must exist before applying FileFlows. These container paths are the same in legacy and shared media layouts. FileFlows has write access to the two finished libraries, not to the download queue or the archive. Start with a test library or copies. Tdarr remains optional; do not let two processors scan or rewrite the same files, including via directory aliases or hardlinks. Pause previous workers and let in-flight work finish before switching ownership of a library. No Docker socket, sibling containers, or GPU devices are provided by default.
+
+## Database and backups
+
+FileFlows uses SQLite in `/app/Data` by default. External databases are a [licensed FileFlows feature](https://fileflows.com/docs/webconsole/config/settings/database). When Stackarr uses its managed PostgreSQL mode, enable **Provision PostgreSQL for Licensed FileFlows**, set a dedicated password in FileFlows app settings, and apply. In FileFlows, open **Config → Admin → Database**, select PostgreSQL, and enter host `database`, port `5432`, database `fileflows`, user `fileflows`, and the same password. Stackarr reconciles the role and database but does not change FileFlows' selected backend or migrate existing records. Before switching databases on an existing installation, back up and use the [FileFlows database utility](https://fileflows.com/docs/database-utility) to migrate; verify the data before resuming processing.
+
+Stackarr config backups include FileFlows data and take a consistent snapshot of its SQLite database. The shared PostgreSQL backup includes the FileFlows database when provisioned. FileFlows logs, temporary files, and the re-downloadable DockerMods directory are excluded. Media files are not part of the FileFlows application backup.
+
+## Status and CLI
+
+Ordinary availability checks do not require a license. To verify the native API, enable it under **Config → API** in licensed FileFlows 26.10 or later and add its token to Stackarr's FileFlows settings (`FILEFLOWS_API_TOKEN`). Stackarr signs the request and does not return the token or raw response. `stackarr_get_fileflows_status` is an optional read-only MCP tool; automated library or flow changes are not exposed.
+
+```sh
+stackarr fileflows enable
+stackarr fileflows apply
+stackarr fileflows status
+stackarr fileflows url
+stackarr fileflows disable
+stackarr fileflows apply
+```
+
+Disabling FileFlows removes its managed container, not its configuration or media. See the [official Docker instructions](https://fileflows.com/docs/installation/docker) for upstream image options.

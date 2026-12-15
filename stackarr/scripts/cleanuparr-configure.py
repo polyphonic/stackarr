@@ -242,6 +242,8 @@ def main() -> None:
     upsert_arr(token, "radarr", "Radarr", "http://radarr:7878", keys["radarr"], 3)
     upsert_arr(token, "sonarr", "Sonarr", "http://sonarr:8989", keys["sonarr"], 3)
     upsert_arr(token, "lidarr", "Lidarr", "http://lidarr:8686", keys["lidarr"], 1)
+    # Queue Cleaner (including stalled-download rules) is operator-owned; do
+    # not reconcile it when bootstrapping the distinct Malware Blocker job.
     configure_malware_blocker(token, {service: bool(key) for service, key in keys.items()})
     print("Cleanuparr secured: download client and Arr malware blocklists configured")
 

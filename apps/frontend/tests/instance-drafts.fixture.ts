@@ -344,7 +344,8 @@ test('catalog exactly reconciles registry and Compose service keys', () => {
   assert.equal(registry.length, catalog.sourceCounts.registry);
   assert.equal(composeIds.length, catalog.sourceCounts.compose);
   assert.deepEqual(catalog.entries.map((entry) => entry.sourceId).sort(), union);
-  assert.equal(catalog.entries.filter((entry) => entry.kind === 'definition').length, 24);
+  assert.equal(catalog.entries.filter((entry) => entry.kind === 'definition').length, 25);
+  assert.equal(catalog.entries.find((entry) => entry.sourceId === 'fileflows')?.definitionId, 'fileflows');
   assert.equal(catalog.entries.find((entry) => entry.sourceId === 'sonarr4k')?.definitionId, 'sonarr');
   assert.equal(catalog.entries.find((entry) => entry.sourceId === 'radarr4k')?.definitionId, 'radarr');
 });

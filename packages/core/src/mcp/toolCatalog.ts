@@ -330,6 +330,15 @@ export const stackarrToolCatalog: ToolCatalogEntry[] = [
     description: 'Dry-run by default: scan and import only registered completed Questarr downloads into RomM.'
   },
   {
+    name: 'stackarr_get_fileflows_status',
+    category: 'apps',
+    scopes: ['apps:read'],
+    risk: 'read',
+    enabledForLocalMcp: true,
+    remoteReadyDefault: true,
+    description: 'Check the authenticated status of the optional licensed FileFlows API.'
+  },
+  {
     name: 'stackarr_get_tdarr_status',
     category: 'apps',
     scopes: ['apps:read'],

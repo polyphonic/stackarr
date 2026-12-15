@@ -144,7 +144,9 @@ test('Portless host CLI maps configured ports, optional services and native Plex
       ENABLE_TDARR: 'true',
       TDARR_WEB_PORT: '9004',
       ENABLE_HOMEASSISTANT: 'true',
-      HOMEASSISTANT_PORT: '9005'
+      HOMEASSISTANT_PORT: '9005',
+      ENABLE_FILEFLOWS: 'true',
+      FILEFLOWS_WEB_PORT: '9006'
     });
     const routes = Object.fromEntries(f.read().routes.map((v: { name: string; port: number }) => [v.name, v.port]));
     assert.equal(routes['app.stack'], 9001);
@@ -152,6 +154,7 @@ test('Portless host CLI maps configured ports, optional services and native Plex
     assert.equal(routes['plex.stack'], 32400);
     assert.equal(routes['tdarr.stack'], 9004);
     assert.equal(routes['home.stack'], 9005);
+    assert.equal(routes['fileflows.stack'], 9006);
     assert.equal(routes['prowlarr.stack'], 9696);
     for (const missing of ['stackarr.stack', 'radarr4k.stack', 'sonarr4k.stack', 'transmission.stack'])
       assert.equal(routes[missing], undefined);

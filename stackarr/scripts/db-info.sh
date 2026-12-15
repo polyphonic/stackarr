@@ -31,6 +31,7 @@ Shared Postgres databases:
   Service:      postgres://$DATABASE_SUPERUSER@database:5432/$DATABASE_NAME
   Stackarr main: postgres://$STACKARR_POSTGRES_USER@database:5432/$STACKARR_POSTGRES_DATABASE
   Stackarr log:  postgres://$STACKARR_POSTGRES_USER@database:5432/$STACKARR_POSTGRES_LOG_DATABASE
+  FileFlows:    postgres://fileflows@database:5432/fileflows (licensed and opted in)
   BookOrbit:    postgres://$BOOKORBIT_POSTGRES_USER@database:5432/$BOOKORBIT_POSTGRES_DATABASE
   Immich:       postgresql://$IMMICH_DB_USERNAME@database:5432/$IMMICH_DB_DATABASE_NAME
   RomM:         postgresql://$ROMM_DB_USER@${ROMM_DB_HOST:-database}:${ROMM_DB_PORT:-5432}/$ROMM_DB_NAME

@@ -1,4 +1,26 @@
-# Sourced by stackarr_compose after loading authoritative runtime config.
+# Sourced after loading authoritative runtime config.
+privacy_check_managed_warp() {
+    local owner actual name id
+    local filters=(--filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME"
+        --filter 'label=com.docker.compose.oneoff=False')
+    if ! owner=$(docker ps -aq --no-trunc "${filters[@]}" --filter 'label=io.stackarr.privacy.provider=warp' 2>/dev/null) || [[ -z "$owner" ]]; then
+        [[ ! -f "$STATE_ROOT/privacy/managed" ]] || fail 'Cannot find the installed managed WARP owner'
+        return 1  # No detected installation; retain the saved-account check.
+    fi
+    [[ $owner =~ ^[0-9a-f]{64}$ ]] || fail 'Expected exactly one managed WARP owner'
+    actual=$(docker inspect --type container --format '{{.Id}} {{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}} {{index .Config.Labels "io.stackarr.privacy.provider"}} {{index .Config.Labels "io.stackarr.privacy.gateway"}} {{.State.Running}} {{with .State.Health}}{{.Status}}{{end}}' "$owner" 2>/dev/null) ||
+        fail 'Cannot inspect the managed WARP owner'
+    [[ "$actual" == "$owner $COMPOSE_PROJECT_NAME warp warp warp true healthy" ]] || fail 'Managed WARP gateway is not healthy or has the wrong identity'
+    for name in "$PREFERRED_TORRENT_CLIENT" prowlarr flaresolverr; do
+        if [[ "$name" == flaresolverr && "$ENABLE_FLARESOLVERR" != true ]]; then continue; fi
+        id=$(docker ps -aq --no-trunc "${filters[@]}" --filter "label=com.docker.compose.service=$name" 2>/dev/null) || fail "Cannot find $name"
+        [[ $id =~ ^[0-9a-f]{64}$ ]] || fail "Expected exactly one $name container"
+        actual=$(docker inspect --type container --format '{{.Id}} {{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}} {{.State.Running}} {{.HostConfig.NetworkMode}}' "$id" 2>/dev/null) || fail "Cannot inspect $name"
+        [[ "$actual" == "$id $COMPOSE_PROJECT_NAME $name true container:$owner" ]] || fail "Not attached: $name"
+    done
+    ok 'Managed WARP: one healthy gateway, selected apps attached. Public egress was not tested.'
+}
+
 # Never persist a resolved model: it contains passwords, and an old snapshot
 # could override a later stack-wide credential rotation.
 privacy_compose() (

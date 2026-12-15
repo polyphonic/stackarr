@@ -8,6 +8,7 @@ all provenance and physical media checks pass. Output contains counters only.
 import argparse
 import fcntl
 import hashlib
+from http.client import HTTPException
 import importlib.util
 import json
 import os
@@ -16,6 +17,7 @@ import re
 import stat
 import sys
 import tempfile
+import time
 import urllib.parse
 import urllib.request
 import urllib.error
@@ -28,6 +30,7 @@ SPEC.loader.exec_module(engine)
 MAX_BODY = 32 * 1024 * 1024
 MAX_PAGES = 10000
 PAGE_SIZE = 250
+HELD_RETRY_SECONDS = 900
 INSTANCES = ('sonarr', 'radarr', 'sonarr4k', 'radarr4k')
 EXCLUDED = {'.retired', '_Captured', '_Unresolved', '_Pending', '.metadata'}
 
@@ -309,6 +312,35 @@ def pending_requests(archive, instance):
     return requests
 
 
+def retry_signature(native, pending):
+    """Negative-only pacing hint. Never use this as ownership evidence."""
+    try:
+        latest = native.get('history', page=1, pageSize=1, eventType=3,
+                            sortKey='date', sortDirection='descending')
+        total, records = latest['totalRecords'], latest['records']
+        if type(total) is not int or total < 0 or not isinstance(records, list) or len(records) != min(total, 1):
+            return None
+        head = integer_id(records[0]['id']) if records else None
+        # Queue transfer rates, ETA and remaining bytes change constantly.
+        # Track membership and lifecycle here. Full passes compare every field.
+        keys = ('seriesId', 'episodeId', 'downloadId', 'status', 'trackedDownloadState',
+                'trackedDownloadStatus', 'episodeHasFile', 'outputPath')
+        queue = sorted((integer_id(r['id']), [r.get(k) for k in keys])
+                       for r in native.pages('queue'))
+        return engine.digest(json.dumps([pending, total, head, queue], sort_keys=True).encode())
+    except (Blocked, OSError, HTTPException, ValueError, KeyError, TypeError, RecursionError):
+        return None
+
+
+def defer_held(path, signature):
+    try:
+        prior = json.loads(engine.read_regular(path, 512))
+        return (prior['signature'] == signature and type(prior['at']) is int
+                and 0 <= time.time() - prior['at'] < HELD_RETRY_SECONDS)
+    except (engine.Unsafe, OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
+        return False
+
+
 def run(args):
     archive = engine.checked_root(args.archive_root)
     retired = Path(args.retired_root) if args.retired_root else archive / '.retired'
@@ -323,6 +355,20 @@ def run(args):
             lock = os.open(retired / '.torrent-current-inventory.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
             fcntl.flock(lock, fcntl.LOCK_EX)
         pending = pending_requests(archive, args.instance)
+        signature = None
+        initial_pending = pending
+        if (args.apply and args.pending and args.enrich and args.instance == 'sonarr'
+                and not args.item_id and not args.all and pending and not args.retired_root):
+            retry = retired / '.sonarr-pending-retry.json'
+            signature = retry_signature(native, pending)
+            if signature and defer_held(retry, signature):
+                return {'scopes': len(pending), 'blocked': len(pending),
+                        'deferred': len(pending), 'planned': 0, 'retired': 0}
+            # Do not reuse an earlier hint after proceeding with a full pass.
+            try:
+                retry.unlink(missing_ok=True)
+            except OSError:
+                signature = None
         catalog = native.get(endpoint)
         if not isinstance(catalog, list):
             raise Blocked('catalog')
@@ -394,6 +440,16 @@ def run(args):
                     pending = pending_requests(archive, args.instance)
             except (Blocked, engine.Unsafe, OSError, ValueError, KeyError, TypeError):
                 counts['blocked'] += 1
+        # Record only a completely blocked, unchanged batch. Never extend the
+        # deadline on a skipped pass. Explicit items, previews and capture bypass it.
+        if (signature and counts['blocked'] == counts['scopes'] and not counts['planned']
+                and not counts['retired'] and pending == initial_pending):
+            try:
+                if (pending_requests(archive, args.instance) == initial_pending
+                        and retry_signature(native, initial_pending) == signature):
+                    engine.atomic_write(retry, json.dumps({'at': int(time.time()), 'signature': signature}).encode())
+            except (Blocked, engine.Unsafe, OSError, ValueError, KeyError, TypeError, RecursionError):
+                pass  # A pacing hint is optional. Retry normally without one.
         return counts
     finally:
         if lock is not None:

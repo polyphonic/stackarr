@@ -62,6 +62,7 @@ export type MediaServerSetupInput = {
     | 'recyclarr'
     | 'flaresolverr'
     | 'tidarr'
+    | 'fileflows'
     | 'tdarr'
     | 'maintainerr'
     | 'cleanuparr'
@@ -85,6 +86,7 @@ export type MediaServerSetupInput = {
   enableRecyclarr?: boolean;
   enableFlaresolverr?: boolean;
   enableTidarr?: boolean;
+  enableFileFlows?: boolean;
   enableTdarr?: boolean;
   enableMaintainerr?: boolean;
   enableCleanuparr?: boolean;
@@ -153,6 +155,7 @@ type ResolvedMediaServerSetupInput = Required<
     | 'recyclarr'
     | 'flaresolverr'
     | 'tidarr'
+    | 'fileflows'
     | 'tdarr'
     | 'maintainerr'
     | 'cleanuparr'
@@ -196,6 +199,7 @@ export const opinionatedSetupDefaults = {
   enableRecyclarr: true,
   enableFlaresolverr: true,
   enableTidarr: true,
+  enableFileFlows: false,
   enableTdarr: false,
   enableMaintainerr: false,
   enableCleanuparr: false,
@@ -381,7 +385,7 @@ export function getMediaServerSetupProfileAction() {
       {
         id: 'enabledServices',
         prompt:
-          'Which companion services should Stackarr manage? Bazarr handles subtitles, TinyMediaManager handles metadata/naming, Lidarr handles music, BookOrbit handles books, Immich handles photo-library backup and browsing, RomM handles game libraries, Questarr handles game discovery/downloads, Youtarr handles YouTube tracking/downloads, Recyclarr manages profiles, FlareSolverr helps indexers, Tidarr helps Tidal workflows, Maintainerr stages cleanup planning, Cleanuparr blocks malware-like downloads and cleans queues, Agregarr curates Plex collections, and Tracearr monitors media-server activity.',
+          'Which companion services should Stackarr manage? Bazarr handles subtitles, TinyMediaManager handles metadata/naming, Lidarr handles music, BookOrbit handles books, Immich handles photo-library backup and browsing, RomM handles game libraries, Questarr handles game discovery/downloads, Youtarr handles YouTube tracking/downloads, Recyclarr manages profiles, FlareSolverr helps indexers, Tidarr helps Tidal workflows, FileFlows and Tdarr process media files (choose separate libraries if using both), Maintainerr stages cleanup planning, Cleanuparr blocks malware-like downloads and cleans queues, Agregarr curates Plex collections, and Tracearr monitors media-server activity.',
         type: 'multi-choice',
         choices: [
           'bazarr',
@@ -395,6 +399,8 @@ export function getMediaServerSetupProfileAction() {
           'romm',
           'questarr',
           'youtarr',
+          'fileflows',
+          'tdarr',
           'maintainerr',
           'cleanuparr',
           'mosquitto',
@@ -541,6 +547,7 @@ export async function setupMediaServerAction(input: MediaServerSetupInput = {}) 
         enableRecyclarr: input.enabledServices.includes('recyclarr'),
         enableFlaresolverr: input.enabledServices.includes('flaresolverr'),
         enableTidarr: input.enabledServices.includes('tidarr'),
+        enableFileFlows: input.enabledServices.includes('fileflows'),
         enableTdarr: input.enabledServices.includes('tdarr'),
         enableMaintainerr: input.enabledServices.includes('maintainerr'),
         enableCleanuparr: input.enabledServices.includes('cleanuparr'),
@@ -635,6 +642,7 @@ export async function setupMediaServerAction(input: MediaServerSetupInput = {}) 
         ? 'Plex Docker mode starts Plex with the stack; complete Plex claim/sign-in before Plex-dependent automations need a Plex account.'
         : 'Existing Plex mode connects to a Plex Media Server that is already installed, reachable, and signed in outside Stackarr.',
       'Pulsarr first-run admin uses the shared Stackarr username/password and the configured email, falling back to the signed-in Plex account email when available.',
+      'FileFlows is optional and ships with no libraries or flows. Complete setup in FileFlows and use separate libraries from Tdarr.',
       'Maintainerr is wired to the selected media server, Arr services, Seerr, and qBittorrent when available; cleanup rules stay user-controlled.',
       'Cleanuparr blocks malware-like executable and script files with a media-safe Stackarr blocklist, scans every five seconds, and deletes a download when any blocked file is present.',
       'Agregarr is optional Plex collection curation. Stackarr uses the signed-in Plex owner token to initialize it, connects Radarr and Sonarr, and creates Coming Soon as the default release-date-sorted source while leaving handmade collections user-controlled.',
@@ -725,6 +733,7 @@ export async function setupMediaServerAction(input: MediaServerSetupInput = {}) 
       enableTidarr: merged.enableTidarr,
       enableSeerr: merged.enableSeerr,
       enablePulsarr: merged.enablePulsarr,
+      enableFileFlows: merged.enableFileFlows,
       enableTdarr: merged.enableTdarr,
       enableMaintainerr: merged.enableMaintainerr,
       enableCleanuparr: merged.enableCleanuparr,
@@ -830,6 +839,7 @@ function buildSetupEnv(input: ResolvedMediaServerSetupInput) {
     ENABLE_RECYCLARR: String(input.enableRecyclarr),
     ENABLE_FLARESOLVERR: String(input.enableFlaresolverr),
     ENABLE_TIDARR: String(input.enableTidarr),
+    ENABLE_FILEFLOWS: String(input.enableFileFlows),
     ENABLE_TDARR: String(input.enableTdarr),
     ENABLE_MAINTAINERR: String(input.enableMaintainerr),
     ENABLE_CLEANUPARR: String(input.enableCleanuparr),

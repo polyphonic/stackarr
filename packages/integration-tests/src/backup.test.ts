@@ -98,6 +98,10 @@ async function runFixtureBackup(mode: 'full' | 'lite', envOverrides: NodeJS.Proc
   await mkdir(path.join(configRoot, 'prowlarr/repair-20260522-zeroed-live'), { recursive: true });
   await mkdir(path.join(configRoot, 'prowlarr/Definitions/Custom'), { recursive: true });
   await mkdir(path.join(configRoot, 'questarr'), { recursive: true });
+  await mkdir(path.join(configRoot, 'fileflows/data'), { recursive: true });
+  await mkdir(path.join(configRoot, 'fileflows/logs'), { recursive: true });
+  await mkdir(path.join(configRoot, 'fileflows/common'), { recursive: true });
+  await mkdir(path.join(appRoot, 'cache/fileflows'), { recursive: true });
   await mkdir(path.join(configRoot, 'romm/config'), { recursive: true });
   await mkdir(path.join(configRoot, 'romm/assets/covers'), { recursive: true });
   await mkdir(path.join(configRoot, 'cleanuparr'), { recursive: true });
@@ -145,6 +149,11 @@ async function runFixtureBackup(mode: 'full' | 'lite', envOverrides: NodeJS.Proc
     'id: internetarchive-stackarr\n'
   );
   await writeDatabaseFixture(path.join(configRoot, 'questarr/sqlite.db'), 'questarr fixture db');
+  await writeDatabaseFixture(path.join(configRoot, 'fileflows/data/FileFlows.sqlite'), 'fileflows fixture db');
+  await writeFile(path.join(configRoot, 'fileflows/data/server.config'), 'fileflows fixture config');
+  await writeDatabaseFixture(path.join(configRoot, 'fileflows/common/rebuildable.sqlite'), 'docker mod cache');
+  await writeFile(path.join(configRoot, 'fileflows/logs/processing.log'), 'processing logs');
+  await writeFile(path.join(appRoot, 'cache/fileflows/working.tmp'), 'in-flight scratch');
   await writeFile(path.join(configRoot, 'romm/config/config.yml'), 'filesystem: romm-library\n');
   await writeFile(path.join(configRoot, 'romm/assets/covers/custom.png'), 'custom RomM cover');
   await writeDatabaseFixture(path.join(configRoot, 'cleanuparr/cleanuparr.db'), 'cleanuparr fixture db');
@@ -190,6 +199,8 @@ async function runFixtureBackup(mode: 'full' | 'lite', envOverrides: NodeJS.Proc
   const stackarrDatabaseFile = path.join(configRoot, 'stackarr.db');
   writeRuntimeConfigDatabase(stackarrDatabaseFile, {
     ROMM_STEAMGRIDDB_API_KEY: '',
+    ENABLE_FILEFLOWS: 'true',
+    FILEFLOWS_API_TOKEN: 'fileflows-token-fixture',
     STACKARR_SESSION_SECRET: 'session-secret-fixture'
   });
 
@@ -292,6 +303,8 @@ test('lite backups exclude rebuildable service assets', async (t) => {
       credentials: Array<{ key: string; configured: boolean }>;
     };
     assert.equal(runtimeSnapshot.runtimeConfig.ROMM_STEAMGRIDDB_API_KEY, 'compose-only-test-key');
+    assert.equal(runtimeSnapshot.runtimeConfig.ENABLE_FILEFLOWS, 'true');
+    assert.equal(runtimeSnapshot.runtimeConfig.FILEFLOWS_API_TOKEN, 'fileflows-token-fixture');
     assert.equal(runtimeSnapshot.runtimeConfig.STACKARR_VERSION, undefined);
     assert.deepEqual(credentialAudit.reconciledFromCompose, ['ROMM_STEAMGRIDDB_API_KEY']);
     assert.deepEqual(
@@ -303,11 +316,15 @@ test('lite backups exclude rebuildable service assets', async (t) => {
       { key: 'ROMM_IGDB_CLIENT_SECRET', configured: false }
     );
     assert.doesNotMatch(JSON.stringify(credentialAudit), /compose-only-test-key/);
+    assert.doesNotMatch(JSON.stringify(credentialAudit), /fileflows-token-fixture/);
     assert.match(fixture.stdout, /PROGRESS 2 Preparing backup staging/);
     assert.match(fixture.stdout, /PROGRESS 100 Backup archive created:/);
     assert.match(fixture.listing, /\/config\/lidarr\/lidarr\.db\n/);
     assert.match(fixture.listing, /\/config\/tinymediamanager\/data\/movies\.db\n/);
     assert.match(fixture.listing, /\/config\/questarr\/sqlite\.db\n/);
+    assert.match(fixture.listing, /\/config\/fileflows\/data\/FileFlows\.sqlite\n/);
+    assert.match(fixture.listing, /\/config\/fileflows\/data\/server\.config\n/);
+    assert.doesNotMatch(fixture.listing, /\/fileflows\/(?:common|logs)\/|\/cache\/fileflows\//);
     assert.match(fixture.listing, /\/config\/prowlarr\/Definitions\/Custom\/internetarchive-stackarr\.yml\n/);
     assert.match(fixture.listing, /\/config\/romm\/config\/config\.yml\n/);
     assert.match(fixture.listing, /\/config\/romm\/assets\/covers\/custom\.png\n/);
@@ -662,6 +679,9 @@ test('terminating a backup stops pre-archive copy processes and removes staging 
 test('full backups keep durable state and skip rebuildable service artifacts', async () => {
   const fixture = await runFixtureBackup('full');
   try {
+    assert.match(fixture.listing, /\/config\/fileflows\/data\/FileFlows\.sqlite\n/);
+    assert.match(fixture.listing, /\/config\/fileflows\/data\/server\.config\n/);
+    assert.doesNotMatch(fixture.listing, /\/fileflows\/(?:common|logs)\/|\/cache\/fileflows\//);
     assert.match(fixture.listing, /\/config\/lidarr\/config\.xml\n/);
     assert.match(fixture.stdout, /PROGRESS 2 Preparing backup staging/);
     assert.match(fixture.stdout, /PROGRESS 100 Backup archive created:/);

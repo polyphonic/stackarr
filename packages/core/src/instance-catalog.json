@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "sourceCounts": {
-    "registry": 35,
-    "compose": 40,
-    "union": 42
+    "registry": 36,
+    "compose": 41,
+    "union": 43
   },
   "entries": [
     {
@@ -67,6 +67,14 @@
       "registry": true,
       "compose": true,
       "displayName": "Database"
+    },
+    {
+      "sourceId": "fileflows",
+      "kind": "definition",
+      "definitionId": "fileflows",
+      "registry": true,
+      "compose": true,
+      "displayName": "FileFlows"
     },
     {
       "sourceId": "flaresolverr",

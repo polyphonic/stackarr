@@ -38,6 +38,7 @@ import {
   getDownloadQueueAction,
   getEnabledMcpServiceNames,
   getEpisodeDownloadProvenanceAction,
+  getFileFlowsStatusAction,
   getHealthReportAction,
   getIndexerStatusAction,
   getLidarrLibraryStatusAction,
@@ -395,6 +396,7 @@ const tools: ToolDef[] = [
             'immich',
             'romm',
             'questarr',
+            'fileflows',
             'tdarr',
             'youtarr',
             'recyclarr',
@@ -421,6 +423,7 @@ const tools: ToolDef[] = [
       enableRecyclarr: z.boolean().optional(),
       enableFlaresolverr: z.boolean().optional(),
       enableTidarr: z.boolean().optional(),
+      enableFileFlows: z.boolean().optional(),
       enableTdarr: z.boolean().optional(),
       enableMaintainerr: z.boolean().optional(),
       enableHomeAssistant: z.boolean().optional(),
@@ -703,6 +706,12 @@ const tools: ToolDef[] = [
       limit: z.number().int().min(1).max(100).optional()
     },
     handler: reconcileQuestarrRommImportsAction
+  },
+  {
+    name: 'stackarr_get_fileflows_status',
+    description: 'Check the authenticated status of the optional licensed FileFlows API.',
+    shape: empty,
+    handler: getFileFlowsStatusAction
   },
   {
     name: 'stackarr_get_tdarr_status',
@@ -1106,6 +1115,7 @@ const tools: ToolDef[] = [
             'immich',
             'romm',
             'questarr',
+            'fileflows',
             'tdarr',
             'youtarr',
             'seerr',

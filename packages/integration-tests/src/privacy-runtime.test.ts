@@ -27,6 +27,13 @@ AllowedIPs = 0.0.0.0/0, ::/0`;
 const root = path.resolve(import.meta.dirname, '../../..');
 const config = { PRIVACY_PROVIDER: 'gluetun', GLUETUN_WIREGUARD_CONFIG: profile };
 
+test('CLI managed WARP checks and external app setting retention', () => {
+  execFileSync('python3', ['-B', 'packages/integration-tests/scripts/test-runtime-guard-settings.py'], {
+    cwd: root,
+    timeout: 45_000
+  });
+});
+
 test('provider and credentials are protected and masked fields survive settings round trips', () => {
   assert.equal(controlPlaneBoundaryEnvConfigChanged({ PRIVACY_PROVIDER: 'off' }, config), true);
   assert.equal(credentialEnvConfigChanged(config, {}), true);
@@ -97,6 +104,37 @@ test('only provider choice is in generated topology, profile is private and idem
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
+});
+
+test('one managed WARP container can be both namespace owner and healthy gateway', async () => {
+  const warp: PrivacyContainer = {
+    service: 'warp',
+    id: 'a'.repeat(64),
+    mode: 'example_default',
+    owner: 'warp',
+    gateway: 'warp',
+    health: 'healthy',
+    status: 'running'
+  };
+  const tx: PrivacyContainer = {
+    service: 'transmission',
+    id: 'b'.repeat(64),
+    mode: `container:${warp.id}`,
+    owner: '',
+    gateway: '',
+    health: 'none',
+    status: 'running'
+  };
+  const check = async (...rows: PrivacyContainer[]) => {
+    const { apps } = await privacyStatus({ PRIVACY_PROVIDER: 'warp' }, async () => rows);
+    return apps.find((app) => app.name === 'transmission')?.state;
+  };
+  assert.equal(await check(warp, tx), 'attached');
+  assert.equal(await check({ ...warp, health: 'unhealthy' }, tx), 'pending');
+  const replacement = { ...warp, id: 'c'.repeat(64) };
+  assert.equal(await check(replacement, tx), 'pending');
+  assert.equal(await check(warp, replacement, tx), 'pending');
+  assert.equal(await check(replacement, { ...tx, mode: `container:${replacement.id}` }), 'attached');
 });
 
 test('status requires the current owner, healthy gateway and exact app attachment', async () => {

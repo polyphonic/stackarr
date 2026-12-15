@@ -87,7 +87,7 @@ test('catalog, scopes, duplicate drafts, stable identity, approval and removal',
     const cliCatalog = cli(['catalog']);
     assert.equal(cliCatalog.status, 0, cliCatalog.stderr);
     assert.deepEqual(catalog, cliCatalog.payload);
-    assert.equal(catalog.items.length, 24);
+    assert.equal(catalog.items.length, 25);
     const input = { definitionId: 'sonarr', displayName: 'Duplicate', ownership: 'managed' };
     const one = await call(manage.client, 'stackarr_create_instance_draft', input);
     const two = await call(manage.client, 'stackarr_create_instance_draft', input);

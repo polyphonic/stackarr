@@ -51,6 +51,7 @@ register_aliases() {
     optional_alias "${ENABLE_TIDARR:-true}" tidarr 8484
     optional_alias "${ENABLE_SEERR:-true}" seerr 5055
     optional_alias "${ENABLE_PULSARR:-true}" pulsarr "${PULSARR_PORT:-3003}"
+    optional_alias "${ENABLE_FILEFLOWS:-false}" fileflows "${FILEFLOWS_WEB_PORT:-19200}"
     optional_alias "${ENABLE_TDARR:-false}" tdarr "${TDARR_WEB_PORT:-8265}"
     optional_alias "${ENABLE_MAINTAINERR:-false}" maintainerr "${MAINTAINERR_PORT:-6246}"
     optional_alias "${ENABLE_CLEANUPARR:-false}" cleanuparr "${CLEANUPARR_PORT:-11011}"

@@ -713,6 +713,34 @@ const serviceGroups: Record<string, GroupDefinition[]> = {
       envPassword('pulsarrPostgresPassword', 'Database Password', 'PULSARR_POSTGRES_PASSWORD')
     ])
   ],
+  fileflows: [
+    group(
+      'FileFlows',
+      [
+        envCheckbox('enableFileFlows', 'Enable FileFlows', 'ENABLE_FILEFLOWS'),
+        envNumber('fileFlowsWebPort', 'Loopback Web Port', 'FILEFLOWS_WEB_PORT'),
+        envText('fileFlowsImage', 'Docker Image', 'FILEFLOWS_IMAGE'),
+        envPassword(
+          'fileFlowsApiToken',
+          'Optional Licensed API Token',
+          'FILEFLOWS_API_TOKEN',
+          'From FileFlows → Config → API. Not needed for browser access.'
+        ),
+        envCheckbox(
+          'fileFlowsPostgresEnabled',
+          'Provision PostgreSQL for Licensed FileFlows',
+          'FILEFLOWS_POSTGRES_ENABLED'
+        ),
+        envPassword(
+          'fileFlowsPostgresPassword',
+          'FileFlows PostgreSQL Password',
+          'FILEFLOWS_POSTGRES_PASSWORD',
+          'Set a dedicated password, then select PostgreSQL in the FileFlows web console using database:5432, database fileflows and user fileflows.'
+        )
+      ],
+      'Add libraries in FileFlows at /data/Movies or /data/TV Shows. Use separate libraries if Tdarr is also processing files.'
+    )
+  ],
   tdarr: [
     group('Tdarr', [
       envCheckbox('enableTdarr', 'Enable Tdarr', 'ENABLE_TDARR'),
@@ -1068,7 +1096,9 @@ export function updateServiceConfigAction(input: {
 
   const currentEnv = readEnv();
   if (Object.keys(envPatch).length > 0) {
-    const credentialValidationError = validateCredentialPatch(envPatch, currentEnv);
+    const credentialValidationError =
+      validateCredentialPatch(envPatch, currentEnv) ??
+      (summary.name === 'fileflows' ? validateFileFlowsDatabaseConfig({ ...currentEnv, ...envPatch }) : undefined);
     if (credentialValidationError) {
       return {
         service: input.service,
@@ -1116,6 +1146,15 @@ export function updateServiceConfigAction(input: {
     accepted: true,
     config: buildModel(findService(summary.name) ?? summary)
   };
+}
+
+function validateFileFlowsDatabaseConfig(env: StackarrEnv) {
+  if (env.ENABLE_FILEFLOWS !== 'true' || env.FILEFLOWS_POSTGRES_ENABLED !== 'true') return;
+  if ((env.POSTGRES_DEPLOYMENT_MODE || 'managed') !== 'managed')
+    return 'FileFlows PostgreSQL provisioning requires Stackarr’s managed database.';
+  if (env.STACKARR_DATABASE_MODE !== 'postgres')
+    return 'FileFlows managed PostgreSQL requires Stackarr PostgreSQL mode.';
+  if (!env.FILEFLOWS_POSTGRES_PASSWORD?.trim()) return 'Set a dedicated FileFlows PostgreSQL password.';
 }
 
 function validateCredentialPatch(patch: StackarrEnv, current: StackarrEnv) {
@@ -1514,6 +1553,7 @@ function settingsPatchFromEnv(env: StackarrEnv): StackarrSettingsPatch {
     ['enableTidarr', 'ENABLE_TIDARR'],
     ['enableSeerr', 'ENABLE_SEERR'],
     ['enablePulsarr', 'ENABLE_PULSARR'],
+    ['enableFileFlows', 'ENABLE_FILEFLOWS'],
     ['enableTdarr', 'ENABLE_TDARR'],
     ['enableMaintainerr', 'ENABLE_MAINTAINERR'],
     ['enableTracearr', 'ENABLE_TRACEARR']

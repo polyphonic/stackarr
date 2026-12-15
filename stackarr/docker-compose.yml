@@ -2,15 +2,15 @@ name: ${STACKARR_COMPOSE_PROJECT_NAME:-stackarr}
 
 services:
   warp-resolver-init:
-    profiles: ['warp-manual']
+    profiles: ["warp-manual"]
     image: ${WARP_IMAGE:-cloudflare/mesh:2026.10.0}
     network_mode: none
     read_only: true
     cap_drop: [ALL]
-    security_opt: ['no-new-privileges:true']
+    security_opt: ["no-new-privileges:true"]
     volumes:
       - warp-resolver:/resolver
-    entrypoint: ['/bin/sh', '-ec']
+    entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
         test ! -L /resolver/resolv.conf
@@ -19,15 +19,15 @@ services:
           printf 'nameserver 127.0.2.2\nnameserver 127.0.2.3\n' > /resolver/resolv.conf
         fi
         test -f /resolver/resolv.conf
-    restart: 'no'
+    restart: "no"
 
   # Retained, already-enrolled device only. Never selected by normal startup.
   # No application shares this namespace; no ports or host routes are published.
   warp:
-    profiles: ['warp-manual']
+    profiles: ["warp-manual"]
     image: ${WARP_IMAGE:-cloudflare/mesh:2026.10.0}
     environment:
-      SRCNAT_ENABLED: 'false'
+      SRCNAT_ENABLED: "false"
     volumes:
       - warp-official-state:/var/lib/cloudflare-warp
       - type: volume
@@ -47,8 +47,8 @@ services:
     cap_add: [NET_ADMIN, SETUID, SETGID]
     read_only: true
     tmpfs: [/run, /run/dbus, /tmp, /var/log/cloudflare-warp]
-    security_opt: ['no-new-privileges:true']
-    restart: 'no'
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
 
   image-cleanup:
     profiles:
@@ -216,11 +216,7 @@ services:
     ports:
       - "${DATABASE_BIND_IP:-127.0.0.1}:${DATABASE_HOST_PORT:-5433}:5432"
     healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "pg_isready -U ${DATABASE_SUPERUSER:-postgres} -d ${DATABASE_NAME:-postgres}",
-        ]
+      test: ["CMD-SHELL", "pg_isready -U ${DATABASE_SUPERUSER:-postgres} -d ${DATABASE_NAME:-postgres}"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -310,6 +306,10 @@ services:
       USER: ${USERNAME:-admin}
       PASS: ${PASSWORD:-${TRANSMISSION_PASSWORD:-}}
       TRANSMISSION_DOWNLOAD_DIR: ${CONTAINER_DOWNLOADS_ROOT:-/downloads}/${DOWNLOAD_COMPLETE_NAME:-complete}
+      RADARR_CATEGORY: ${RADARR_CATEGORY:-radarr}
+      SONARR_CATEGORY: ${SONARR_CATEGORY:-tv-sonarr}
+      RADARR_4K_CATEGORY: ${RADARR_4K_CATEGORY:-radarr-uhd}
+      SONARR_4K_CATEGORY: ${SONARR_4K_CATEGORY:-tv-sonarr-uhd}
       TRANSMISSION_INCOMPLETE_DIR: ${CONTAINER_DOWNLOADS_ROOT:-/downloads}/${DOWNLOAD_INCOMPLETE_NAME:-incomplete}
       TRANSMISSION_INCOMPLETE_DIR_ENABLED: "true"
       TRANSMISSION_WATCH_DIR: ${CONTAINER_DOWNLOADS_ROOT:-/downloads}/watch
@@ -580,8 +580,66 @@ services:
       homepage.href: http://127.0.0.1:${PULSARR_PORT:-3003}
     restart: unless-stopped
 
+  fileflows:
+    profiles: ["fileflows"]
+    container_name: fileflows
+    image: ${FILEFLOWS_IMAGE:-revenz/fileflows:stable}
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TIMEZONE:-Etc/UTC}
+      BROWSER_START_DIR: /data
+    ports:
+      - "127.0.0.1:${FILEFLOWS_WEB_PORT:-19200}:5000"
+    volumes:
+      - type: bind
+        source: "${CONFIG_ROOT:-./.stackarr/config}/fileflows/data"
+        target: "/app/Data"
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${CONFIG_ROOT:-./.stackarr/config}/fileflows/logs"
+        target: "/app/Logs"
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${CONFIG_ROOT:-./.stackarr/config}/fileflows/common"
+        target: "/app/common"
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${APP_ROOT:-./.stackarr}/cache/fileflows"
+        target: "/temp"
+        bind:
+          create_host_path: false
+      # Keep canonical library paths in both layouts, without mounting Downloads under /data.
+      - type: bind
+        source: "${MEDIA_ROOT:-./.stackarr/media}/TV Shows"
+        target: "/data/TV Shows"
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${MEDIA_ROOT:-./.stackarr/media}/Movies"
+        target: "/data/Movies"
+        bind:
+          create_host_path: false
+    labels:
+      org.opencontainers.image.title: FileFlows
+      org.opencontainers.image.description: Flow-based media file processing.
+      org.opencontainers.image.documentation: https://fileflows.com/docs/
+      homepage.name: FileFlows
+      homepage.description: Media file processing and transcoding
+      homepage.href: http://127.0.0.1:${FILEFLOWS_WEB_PORT:-19200}
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--output", "/dev/null", "http://127.0.0.1:5000/"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+
   tdarr:
-    profiles: ['tdarr']
+    profiles: ["tdarr"]
     container_name: tdarr
     image: ${TDARR_IMAGE:-ghcr.io/haveagitgat/tdarr:latest}
     environment:
@@ -626,7 +684,11 @@ services:
       homepage.description: Media transcoding and health checks
       homepage.href: http://127.0.0.1:${TDARR_WEB_PORT:-8265}
     healthcheck:
-      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:8266/api/v2/status',{headers:{'x-api-key':process.env.apiKey||''}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      test:
+        [
+          "CMD-SHELL",
+          'node -e "fetch(''http://127.0.0.1:8266/api/v2/status'',{headers:{''x-api-key'':process.env.apiKey||''''}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"',
+        ]
       interval: 30s
       timeout: 5s
       retries: 5
@@ -665,7 +727,7 @@ services:
     restart: unless-stopped
 
   cleanuparr:
-    profiles: ['cleanuparr']
+    profiles: ["cleanuparr"]
     image: ${CLEANUPARR_IMAGE:-ghcr.io/cleanuparr/cleanuparr:latest}
     container_name: cleanuparr
     restart: unless-stopped
@@ -675,7 +737,7 @@ services:
       UMASK: ${UMASK:-002}
       TZ: ${TIMEZONE:-Etc/UTC}
       PORT: 11011
-      BASE_PATH: ''
+      BASE_PATH: ""
       DATABASE_PROVIDER: ${CLEANUPARR_DATABASE_PROVIDER:-sqlite}
       POSTGRES_HOST: ${CLEANUPARR_POSTGRES_HOST:-database}
       POSTGRES_PORT: ${CLEANUPARR_POSTGRES_PORT:-5432}
@@ -683,7 +745,7 @@ services:
       POSTGRES_PASS: ${CLEANUPARR_POSTGRES_PASSWORD:-}
       POSTGRES_DB: ${CLEANUPARR_POSTGRES_DATABASE:-cleanuparr}
     ports:
-      - '${CLEANUPARR_BIND_IP:-127.0.0.1}:${CLEANUPARR_PORT:-11011}:11011'
+      - "${CLEANUPARR_BIND_IP:-127.0.0.1}:${CLEANUPARR_PORT:-11011}:11011"
     volumes:
       - ${APP_ROOT:-./.stackarr}/config/cleanuparr:/config
     depends_on:
@@ -692,7 +754,11 @@ services:
         required: false
     healthcheck:
       # A login challenge proves liveness, not credential correctness.
-      test: ["CMD-SHELL", "code=$$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:11011/api/health); test \"$$code\" = 200 || test \"$$code\" = 401"]
+      test:
+        [
+          "CMD-SHELL",
+          'code=$$(curl -s -o /dev/null -w ''%{http_code}'' --max-time 5 http://127.0.0.1:11011/api/health); test "$$code" = 200 || test "$$code" = 401',
+        ]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -701,7 +767,7 @@ services:
       - no-new-privileges:true
 
   mosquitto:
-    profiles: ['mosquitto', 'homeassistant', 'frigate']
+    profiles: ["mosquitto", "homeassistant", "frigate"]
     container_name: mosquitto
     image: ${MOSQUITTO_IMAGE:-eclipse-mosquitto:2}
     mem_limit: 64m
@@ -741,14 +807,18 @@ services:
       - "${MOSQUITTO_CONFIG_ROOT:-${CONFIG_ROOT:-./.stackarr/config}/mosquitto}/data:/mosquitto/data"
       - "${MOSQUITTO_CONFIG_ROOT:-${CONFIG_ROOT:-./.stackarr/config}/mosquitto}/log:/mosquitto/log"
     healthcheck:
-      test: ["CMD-SHELL", "mosquitto_sub -h 127.0.0.1 -p 1883 -u \"$$MOSQUITTO_HOMEASSISTANT_USERNAME\" -P \"$$MOSQUITTO_HOMEASSISTANT_PASSWORD\" -t '$$SYS/broker/version' -C 1 -W 5 >/dev/null"]
+      test:
+        [
+          "CMD-SHELL",
+          'mosquitto_sub -h 127.0.0.1 -p 1883 -u "$$MOSQUITTO_HOMEASSISTANT_USERNAME" -P "$$MOSQUITTO_HOMEASSISTANT_PASSWORD" -t ''$$SYS/broker/version'' -C 1 -W 5 >/dev/null',
+        ]
       interval: 15s
       timeout: 8s
       retries: 5
     restart: unless-stopped
 
   homeassistant:
-    profiles: ['homeassistant']
+    profiles: ["homeassistant"]
     container_name: homeassistant
     image: ${HOMEASSISTANT_IMAGE:-ghcr.io/home-assistant/home-assistant:stable}
     mem_limit: 1g
@@ -765,7 +835,11 @@ services:
     security_opt:
       - no-new-privileges:true
     healthcheck:
-      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8123/', timeout=5)\""]
+      test:
+        [
+          "CMD-SHELL",
+          'python3 -c "import urllib.request; urllib.request.urlopen(''http://127.0.0.1:8123/'', timeout=5)"',
+        ]
       interval: 30s
       timeout: 8s
       retries: 10
@@ -773,7 +847,7 @@ services:
     restart: unless-stopped
 
   frigate:
-    profiles: ['frigate']
+    profiles: ["frigate"]
     container_name: frigate
     image: ${FRIGATE_IMAGE:-ghcr.io/blakeblackshear/frigate:0.18.0}
     shm_size: 128mb
@@ -918,7 +992,13 @@ services:
       homepage.description: Media-server monitoring
       homepage.href: http://127.0.0.1:${TRACEARR_PORT:-3000}
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health',{signal:AbortSignal.timeout(4000)}).then(async r=>{const h=await r.json();process.exit(r.ok&&h.status==='ok'?0:1)}).catch(()=>process.exit(1))"]
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/health',{signal:AbortSignal.timeout(4000)}).then(async r=>{const h=await r.json();process.exit(r.ok&&h.status==='ok'?0:1)}).catch(()=>process.exit(1))",
+        ]
       interval: 30s
       timeout: 5s
       start_period: 120s
@@ -1278,11 +1358,7 @@ services:
     volumes:
       - youtarr-db-data:/var/lib/mysql
     healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "mariadb-admin ping -h 127.0.0.1 --silent",
-        ]
+      test: ["CMD-SHELL", "mariadb-admin ping -h 127.0.0.1 --silent"]
       interval: 10s
       timeout: 5s
       retries: 10
