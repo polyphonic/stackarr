@@ -104,15 +104,17 @@ test('disconnect refuses a transitioned endpoint and preserves its edge', () => 
   connectDraftInstancesAction(edge);
   const db = new DatabaseSync(process.env.STACKARR_DATABASE_FILE!);
   try {
-    const schema = (db.prepare("select sql from sqlite_schema where name='app_instances'").get() as { sql: string })
-      .sql;
-    const version = (db.prepare('pragma schema_version').get() as { schema_version: number }).schema_version;
-    db.exec('pragma writable_schema=on');
-    db.prepare("update sqlite_schema set sql=? where name='app_instances'").run(
-      schema.replace("check (state = 'draft')", '')
-    );
-    db.exec(`pragma schema_version=${version + 1}; pragma writable_schema=off`);
-    db.prepare("update app_instances set state = 'installed' where id = ?").run(q.id);
+    // Seed a future state on the isolated fixture connection only. Never edit
+    // SQLite's schema catalog or relax checks on the public action connection.
+    const transition = (id: string) => {
+      db.exec('pragma ignore_check_constraints=on');
+      try {
+        assert.equal(db.prepare("update app_instances set state = 'installed' where id = ?").run(id).changes, 1);
+      } finally {
+        db.exec('pragma ignore_check_constraints=off');
+      }
+    };
+    transition(q.id);
     errors(() => disconnectDraftInstancesAction(edge), 'not_found');
     assert.equal(
       (
@@ -123,7 +125,7 @@ test('disconnect refuses a transitioned endpoint and preserves its edge', () => 
       1
     );
     db.prepare("update app_instances set state = 'draft' where id = ?").run(q.id);
-    db.prepare("update app_instances set state = 'installed' where id = ?").run(s.id);
+    transition(s.id);
     errors(() => disconnectDraftInstancesAction(edge), 'not_found');
     assert.equal(
       (
@@ -134,9 +136,7 @@ test('disconnect refuses a transitioned endpoint and preserves its edge', () => 
       1
     );
     db.prepare("update app_instances set state = 'draft' where id = ?").run(s.id);
-    db.exec('pragma writable_schema=on');
-    db.prepare("update sqlite_schema set sql=? where name='app_instances'").run(schema);
-    db.exec(`pragma schema_version=${version + 2}; pragma writable_schema=off`);
+    assert.equal(db.prepare('pragma integrity_check').get()?.integrity_check, 'ok');
   } finally {
     db.close();
   }
