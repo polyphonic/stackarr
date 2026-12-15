@@ -23,6 +23,33 @@ Enable **FileFlows** during setup or under **Stack → Apps** and apply the chan
 
 Both media folders must exist before applying FileFlows. These container paths are the same in legacy and shared media layouts. FileFlows has write access to the two finished libraries, not to the download queue or the archive. Start with a test library or copies. Tdarr remains optional; do not let two processors scan or rewrite the same files, including via directory aliases or hardlinks. Pause previous workers and let in-flight work finish before switching ownership of a library. No Docker socket, sibling containers, or GPU devices are provided by default.
 
+## Optional Docker presets
+
+Stackarr ships two JSON flow exports. They use the free **Basic Nodes** plugin and the FileFlows Docker FFmpeg tools (`ffmpeg`, `ffprobe`, and `libx265` for H.265). They target Linux containers only, including Docker on Windows and macOS and Docker-capable NAS hardware with a compatible FileFlows image. Use the internal Docker agent, not a native or remote agent. No licensed API, GPU or Stackarr worker is needed. Complete FileFlows setup and install its current [FFmpeg DockerMod](https://fileflows.com/docs/webconsole/config/extensions/dockermods) first if the tools are not present.
+
+```sh
+stackarr fileflows presets list
+stackarr fileflows presets show hevc > stackarr-hevc.json
+stackarr fileflows presets show english-original-dubs > stackarr-english-original-dubs.json
+```
+
+If using the controller CLI from the host, replace `stackarr` with `docker exec stackarr /app/bin/stackarr`. Keep `>` on the host so the browser can access the JSON file. On Windows, use Command Prompt for redirection rather than Windows PowerShell 5.1, which can change the encoding. You can also use the JSON files directly from `stackarr/presets/fileflows/`. These commands only read the shipped presets. In FileFlows, open **Flows → Import** and select the desired JSON file. Importing a flow alone does not create or enable a watched library.
+
+1. In `CONFIG_ROOT/fileflows/common/stackarr-presets`, create `review` and the inboxes that you intend to use (`hevc-inbox`, `english-original-inbox`). They must be real directories, not symlinks; allow the Docker agent to read the input and write `review`.
+2. Start with **Files → Add**. Select the imported flow and supply a single staged Docker path such as `/app/common/stackarr-presets/hevc-inbox/Sample.mkv`. For automatic pickup, optionally add separate libraries for `/app/common/stackarr-presets/hevc-inbox` and `/app/common/stackarr-presets/english-original-inbox` with their respective flows. Limit each to `.mkv`, keep originals, and leave library move/delete options off. Do not watch the parent folder, `review`, or your production libraries with these flows.
+3. Stage only complete, individually selected MKV **copies** directly in the inbox; no symlinks or hard links. Start with one synthetic test. The inbox folder is your opt-in boundary. Wait until the copy is complete before letting the agent see it. Review results in `CONFIG_ROOT/fileflows/common/stackarr-presets/review`; the presets never replace or move the input. If a review filename already exists, the flow does not overwrite it. Skips produce no output and explain why in the FileFlows processing log. Remove staged copies and review files when finished; keeping them uses extra disk space and files under `common` can increase backup size.
+
+| Preset | When it acts | Review result |
+| --- | --- | --- |
+| `hevc` | One progressive 8-bit SDR AVC video stream. Already-HEVC, multi-video, and out-of-scope sources skip. | `*.stackarr-hevc.mkv`. CPU `libx265` (CRF 23, medium); other streams are copied. This is lossy and not guaranteed to make the file smaller. |
+| `english-original-dubs` | **Only stage titles you have independently verified were originally recorded in English.** The preset cannot infer origin from an English audio tag. It also requires a conventional main English audio track (English tag, a blank or conventional main/original title, and a `default` or `original` flag). A conflicting non-English or unknown `original` flag skips the file. | `*.stackarr-audio.mkv`. No re-encoding, including video. Drops only unflagged audio where a recognized language tag matches the exact title, e.g. `spa` + `Spanish Dub` (case-insensitive). Unlabelled, ambiguous, commentary, accessibility, original, and default tracks are retained. No match means no new file. |
+
+The recognized dub labels are Spanish, French, German, Italian, Portuguese, Japanese, Russian, Korean, Thai, Hindi, Chinese, and Polish, followed by `Dub`. A foreign language tag alone is never enough. Do not relabel tracks to make them match unless you have independently verified they are dubs. Check playback, languages, subtitles, chapters, and file size before manually using any review copy. No promotion or automatic library replacement is included.
+
+### Monitor the result
+
+Open **Files → Processed** or **Processing Failed**, then inspect the job log. Look for `Stackarr: review copy prepared` or `Stackarr: skipped`. A skip can appear as processed. The new MKV is a separate file, so the dashboard's **Storage Saved** value is not a measure of the review copy's size or of reclaimed space.
+
 ## Database and backups
 
 FileFlows uses SQLite in `/app/Data` by default. External databases are a [licensed FileFlows feature](https://fileflows.com/docs/webconsole/config/settings/database). When Stackarr uses its managed PostgreSQL mode, enable **Provision PostgreSQL for Licensed FileFlows**, set a dedicated password in FileFlows app settings, and apply. In FileFlows, open **Config → Admin → Database**, select PostgreSQL, and enter host `database`, port `5432`, database `fileflows`, user `fileflows`, and the same password. Stackarr reconciles the role and database but does not change FileFlows' selected backend or migrate existing records. Before switching databases on an existing installation, back up and use the [FileFlows database utility](https://fileflows.com/docs/database-utility) to migrate; verify the data before resuming processing.

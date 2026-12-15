@@ -2,12 +2,32 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-# shellcheck source=lib/common.sh
-source "$ROOT_DIR/lib/common.sh"
 
 usage() {
     printf 'Usage: stackarr fileflows status|url|open|enable|disable|apply\n'
+    printf '       stackarr fileflows presets list\n'
+    printf '       stackarr fileflows presets show <hevc|english-original-dubs>\n'
 }
+
+# Preset discovery/export is offline and independent of the installed runtime.
+if [[ "${1:-}" == presets ]]; then
+    case "${2:-}:$#" in
+        list:2)
+            printf '%s\t%s\n' hevc 'H.265 review copy' english-original-dubs 'Foreign dub review copy (verified English originals only)'
+            exit 0
+            ;;
+        show:3)
+            case "$3" in
+                hevc|english-original-dubs) exec cat "$ROOT_DIR/presets/fileflows/$3.json" ;;
+            esac
+            ;;
+    esac
+    usage >&2
+    exit 2
+fi
+
+# shellcheck source=lib/common.sh
+source "$ROOT_DIR/lib/common.sh"
 
 case "${1:-help}" in
     help|--help|-h) usage; exit 0 ;;

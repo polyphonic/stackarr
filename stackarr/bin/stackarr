@@ -371,7 +371,7 @@ Stackarr commands:
   stackarr romm status|url|open|enable|disable|metadata apply
   stackarr questarr status|url|open|enable|disable|apply|configure
   stackarr youtarr status|url|open|enable|disable|apply
-  stackarr fileflows status|url|open|enable|disable|apply
+  stackarr fileflows status|url|open|enable|disable|apply|presets
   stackarr tdarr status|url|open|enable|disable|apply|configure
   stackarr service apply <compose-service> [compose-service...]
   stackarr requests apply|clear

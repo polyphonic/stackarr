@@ -50,3 +50,12 @@ Runtime state may contain local values, but it should stay ignored and out of re
 ## Verification
 
 Run the smallest check that covers the change. Broaden to `pnpm test`, `pnpm typecheck`, or `pnpm check` when changing shared behavior, package boundaries, generated docs, API contracts, or UI flows.
+
+For FileFlows presets, edit `stackarr/presets/fileflows/run-preset.cjs` and regenerate the checked-in imports with `node stackarr/presets/fileflows/generate.cjs`. The CLI integration test checks that the exports are current. To include the synthetic FFmpeg smoke test, set `STACKARR_FILEFLOWS_TEST_IMAGE` to an already-local Linux Docker image containing Node.js, FFmpeg with `libx264`/`libx265`, and FFprobe:
+
+```sh
+STACKARR_FILEFLOWS_TEST_IMAGE=your-local-test-image:tag \
+  pnpm --filter @stackarr/integration-tests exec tsx --test src/fileflows-presets.test.ts
+```
+
+The test uses a disposable network-disabled container and real generated media, not the FileFlows runner. For runner/UI compatibility, manually import both files in a disposable, already configured FileFlows installation and process synthetic copies only. Never use a production FileFlows database or watched library for the test.

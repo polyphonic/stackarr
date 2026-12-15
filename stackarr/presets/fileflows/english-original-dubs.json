@@ -1,0 +1,46 @@
+{
+  "Name": "Stackarr English Original — Foreign Dub Review Copy",
+  "Type": 0,
+  "Revision": 1,
+  "Description": "Only for manually verified English originals. Stream-copies retained tracks and omits explicitly labelled foreign dubs. Never replaces the source.",
+  "Icon": "fas fa-video",
+  "Properties": {
+    "Fields": [],
+    "Variables": {}
+  },
+  "Parts": [
+    {
+      "Uid": "2dbf1bca-d345-4122-9ad9-df93477beefa",
+      "ReadOnly": false,
+      "FlowElementUid": "FileFlows.BasicNodes.File.InputFile",
+      "xPos": 100,
+      "yPos": 80,
+      "Inputs": 0,
+      "Outputs": 1,
+      "OutputConnections": [
+        {
+          "Input": 1,
+          "Output": 1,
+          "InputNode": "d54468aa-2578-469e-bee3-ae0c2e6d3218"
+        }
+      ],
+      "Type": 0
+    },
+    {
+      "Uid": "d54468aa-2578-469e-bee3-ae0c2e6d3218",
+      "Name": "Create and verify review copy",
+      "ReadOnly": false,
+      "FlowElementUid": "FileFlows.BasicNodes.Functions.Function",
+      "xPos": 100,
+      "yPos": 220,
+      "Inputs": 1,
+      "Outputs": 1,
+      "OutputConnections": [],
+      "Type": 2,
+      "Model": {
+        "Outputs": 1,
+        "Code": "return (function runPreset(mode, Flow, Variables, Logger, System) {\n  const hevc = mode === 'hevc';\n  const root = '/app/common/stackarr-presets';\n  const inbox = `${root}/${hevc ? 'hevc-inbox' : 'english-original-inbox'}`;\n  const review = `${root}/review`;\n  const skip = (message) => {\n    Logger.ILog(`Stackarr: skipped: ${message}`);\n    return 0;\n  };\n  const tags = (stream) => Object.fromEntries(Object.entries(stream.tags || {}).map(([k, v]) => [k.toLowerCase(), v]));\n  const language = (stream) => (tags(stream).language || '').trim().toLowerCase();\n  const title = (stream) => (tags(stream).title || '').trim().toLowerCase();\n  const flags = (stream) =>\n    Object.keys(stream.disposition || {})\n      .filter((flag) => stream.disposition[flag])\n      .sort();\n  const english = (stream) => ['en', 'eng'].includes(language(stream));\n  let temporary;\n  try {\n    const source = String(Variables.file.FullName);\n    const name = source.substring(source.lastIndexOf('/') + 1);\n    if (source !== `${inbox}/${name}` || !/\\.mkv$/i.test(name)) {\n      return skip('only top-level MKV copies in the dedicated Docker inbox are eligible');\n    }\n    // The common mount is user-managed. Refuse links below it and never follow an inbox file symlink.\n    for (const directory of [root, inbox, review]) {\n      const info = new System.IO.DirectoryInfo(directory);\n      if (!info.Exists || info.LinkTarget !== null) throw new Error(`Missing or linked directory: ${directory}`);\n    }\n    const sourceInfo = new System.IO.FileInfo(source);\n    if (!sourceInfo.Exists || sourceInfo.LinkTarget !== null) throw new Error('Input must be a regular staged copy');\n    const suffix = hevc ? 'hevc' : 'audio';\n    const destination = `${review}/${name.slice(0, -4)}.stackarr-${suffix}.mkv`;\n    if (System.IO.File.Exists(destination)) return skip('review output already exists');\n\n    const execute = (command, argumentList, timeout) => {\n      const result = Flow.Execute({ command, argumentList, timeout });\n      if (!result.completed || result.exitCode !== 0) {\n        throw new Error(\n          `Tool failed or timed out (${result.exitCode}): ${String(result.standardError || '').slice(-500)}`\n        );\n      }\n      return String(result.standardOutput || '');\n    };\n    const ffmpeg = String(Flow.GetToolPath('ffmpeg') || 'ffmpeg');\n    const probe = (file) => {\n      // FileFlows ships FFmpeg and FFprobe together via its FFmpeg DockerMod.\n      const ffprobe = ffmpeg.endsWith('/ffmpeg') ? `${ffmpeg.slice(0, -6)}ffprobe` : 'ffprobe';\n      const data = JSON.parse(\n        execute(\n          ffprobe,\n          [\n            '-v',\n            'error',\n            '-protocol_whitelist',\n            'file',\n            '-f',\n            'matroska',\n            '-show_streams',\n            '-show_chapters',\n            '-show_format',\n            '-of',\n            'json',\n            '-i',\n            file\n          ],\n          120\n        )\n      );\n      if (!Array.isArray(data.streams) || !data.streams.length || !data.format || !(Number(data.format.duration) > 0)) {\n        throw new Error('Incomplete Matroska probe');\n      }\n      return data;\n    };\n    const input = probe(source);\n    const video = input.streams.filter((stream) => stream.codec_type === 'video');\n    if (!video.some((stream) => !flags(stream).includes('attached_pic'))) return skip('no playable video');\n    let keep = input.streams;\n    if (hevc) {\n      if (video.some((stream) => stream.codec_name === 'hevc')) return skip('already has HEVC video');\n      if (\n        video.length !== 1 ||\n        video[0].codec_name !== 'h264' ||\n        video[0].pix_fmt !== 'yuv420p' ||\n        flags(video[0]).includes('attached_pic') ||\n        video[0].field_order !== 'progressive' ||\n        ![undefined, 'unknown', 'bt709', 'smpte170m', 'bt470bg', 'iec61966-2-1'].includes(video[0].color_transfer)\n      ) {\n        return skip('only single progressive 8-bit SDR AVC video is eligible');\n      }\n    } else {\n      const audio = input.streams.filter((stream) => stream.codec_type === 'audio');\n      const main = audio.some(\n        (stream) =>\n          english(stream) &&\n          ['', 'english', 'english main', 'main', 'original', 'english original'].includes(title(stream)) &&\n          flags(stream).length > 0 &&\n          flags(stream).every((flag) => ['default', 'original'].includes(flag))\n      );\n      if (!main || audio.some((stream) => flags(stream).includes('original') && !english(stream))) {\n        return skip('no unambiguous English main track, or conflicting original-language flag');\n      }\n      const dubLabels = {\n        spa: 'spanish',\n        fra: 'french',\n        fre: 'french',\n        deu: 'german',\n        ger: 'german',\n        ita: 'italian',\n        por: 'portuguese',\n        jpn: 'japanese',\n        rus: 'russian',\n        kor: 'korean',\n        tha: 'thai',\n        hin: 'hindi',\n        zho: 'chinese',\n        chi: 'chinese',\n        pol: 'polish'\n      };\n      const isDub = (stream) => {\n        if (stream.codec_type !== 'audio' || flags(stream).length) return false;\n        const label = dubLabels[language(stream)];\n        return (\n          typeof label === 'string' &&\n          title(stream) === `${label} dub` &&\n          Object.keys(tags(stream)).every((key) =>\n            /^(language|title|encoder|duration|bps|number_of_frames|number_of_bytes|_statistics_[a-z_]+)$/.test(key)\n          )\n        );\n      };\n      keep = keep.filter((stream) => !isDub(stream));\n      if (keep.length === input.streams.length) return skip('no explicitly labelled foreign dub');\n    }\n\n    // Encode/remux to a unique sibling, validate it, then publish without overwriting.\n    const ticket = String(Flow.NewGuid());\n    if (!/^[\\da-f]{8}-[\\da-f]{4}-[\\da-f]{4}-[\\da-f]{4}-[\\da-f]{12}$/i.test(ticket))\n      throw new Error('Invalid temporary file ID');\n    temporary = `${review}/.stackarr-${ticket}.partial.mkv`;\n    const args = [\n      '-hide_banner',\n      '-loglevel',\n      'error',\n      '-nostdin',\n      '-n',\n      '-xerror',\n      '-threads',\n      '2',\n      '-protocol_whitelist',\n      'file',\n      '-f',\n      'matroska',\n      '-i',\n      source\n    ];\n    for (const stream of keep) args.push('-map', `0:${stream.index}`);\n    args.push('-map_metadata', '0', '-map_chapters', '0', '-c', 'copy');\n    if (hevc)\n      args.push(\n        '-c:v:0',\n        'libx265',\n        '-preset',\n        'medium',\n        '-crf',\n        '23',\n        '-threads:v:0',\n        '2',\n        '-x265-params',\n        'pools=2:frame-threads=2'\n      );\n    // FFmpeg otherwise assigns default flags when none are set.\n    keep.forEach((stream, index) => args.push(`-disposition:${index}`, flags(stream).join('+') || '0'));\n    args.push('-abort_on', 'empty_output', '-f', 'matroska', temporary);\n    execute(ffmpeg, args, 86400);\n    const output = probe(temporary);\n    if (\n      output.streams.length !== keep.length ||\n      output.chapters?.length !== input.chapters?.length ||\n      keep.some((before, i) => {\n        const after = output.streams[i];\n        return (\n          after.codec_type !== before.codec_type ||\n          after.codec_name !== (hevc && before.codec_type === 'video' ? 'hevc' : before.codec_name) ||\n          flags(after).join('+') !== flags(before).join('+') ||\n          language(before) !== language(after) ||\n          title(before) !== title(after)\n        );\n      })\n    ) {\n      throw new Error('Review copy failed stream or chapter verification');\n    }\n    System.IO.File.Move(temporary, destination);\n    Logger.ILog(`Stackarr: review copy prepared (${destination}); source untouched`);\n    return 0;\n  } catch (error) {\n    Logger.ELog(`Stackarr: ${error}`);\n    return -1;\n  } finally {\n    if (temporary && System.IO.File.Exists(temporary)) System.IO.File.Delete(temporary);\n  }\n})(\"english-original-dubs\", Flow, Variables, Logger, System);"
+      }
+    }
+  ]
+}
