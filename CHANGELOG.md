@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.3.0-alpha.31](https://github.com/polyphonic/stackarr/compare/v0.3.0-alpha.30...v0.3.0-alpha.31) (2026-12-15)
+
+
+### Added
+
+* **fileflows:** merge local service and runtime safeguards ([038fba8](https://github.com/polyphonic/stackarr/commit/038fba8041676c183620193b6c74107b546dd49f))
+* **fileflows:** ship optional review-copy presets ([0afa476](https://github.com/polyphonic/stackarr/commit/0afa4768d747c4d95d64f2bbc482f604301d5dfe))
+* **fileflows:** snapshot local service and runtime safeguards ([e3c8f18](https://github.com/polyphonic/stackarr/commit/e3c8f18bc08266e5097c9e8cd434bdaf2d9c42b4))
+
+
+### Fixed
+
+* **deps:** align React peer ranges with development ([9e420b1](https://github.com/polyphonic/stackarr/commit/9e420b1cf1025143a5167737c2dc923ec71a17e1))
+* **startup:** recover selected apps after swaps and integrate development ([ced1848](https://github.com/polyphonic/stackarr/commit/ced1848a314cad809740010bc7c4a4ef791627f6))
+* **startup:** recover the selected Compose apps in dependency order ([9ba806b](https://github.com/polyphonic/stackarr/commit/9ba806b7c13d90749c5ecd094677c8f36219e46d))
+
 ## [0.3.0-alpha.30](https://github.com/polyphonic/stackarr/compare/v0.3.0-alpha.29...v0.3.0-alpha.30) (2026-12-13)
 
 ### Fixed
