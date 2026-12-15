@@ -21,8 +21,8 @@
     "./toast": "./src/toast.tsx"
   },
   "peerDependencies": {
-    "react": "^19.2.8",
-    "react-dom": "^19.2.8"
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "private": true,
   "scripts": {
