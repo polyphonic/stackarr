@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { createInitFixture, initAnswers, installerNames } from './helpers/init-fixture';
+import { createInitFixture, initAnswers, installerNames, setupPromptCount } from './helpers/init-fixture';
 
 // Run this denial suite before exercising the real init flow. None of these
 // probes can reach the host installer: only the tiny fixture input set is copied.
@@ -78,10 +78,10 @@ test('init fixture passes only its explicit environment and configured scratch d
 });
 
 for (const [name, confirmations, reads, expectedInstaller] of [
-  ['historical off-by-one input', ['n', 'n', 'n'], 37, 'startup-install.sh'],
-  ['startup accepted', ['y', 'n', 'n'], 36, 'startup-install.sh'],
-  ['backup accepted', ['n', 'y', 'n'], 36, 'backup-install.sh'],
-  ['update accepted', ['n', 'n', 'y'], 36, 'update-install.sh']
+  ['historical off-by-one input', ['n', 'n', 'n'], setupPromptCount + 1, 'startup-install.sh'],
+  ['startup accepted', ['y', 'n', 'n'], setupPromptCount, 'startup-install.sh'],
+  ['backup accepted', ['n', 'y', 'n'], setupPromptCount, 'backup-install.sh'],
+  ['update accepted', ['n', 'n', 'y'], setupPromptCount, 'update-install.sh']
 ] as const) {
   test(`real init refuses ${name} before host automation`, () => {
     const fixture = createInitFixture();
