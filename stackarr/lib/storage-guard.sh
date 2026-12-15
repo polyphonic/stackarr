@@ -121,7 +121,9 @@ prepare_storage_compose_override() {
     [[ -n "${STACKARR_STORAGE_POLICY:-}" ]] || return 0
     target="$project_dir/storage-override.json"
     [[ "$project_dir" != "$ROOT_DIR" ]] || fail 'Guarded storage requires an installed generated Compose project'
-    if ! node "$ROOT_DIR/scripts/storage-control.cjs" override "$STACKARR_STORAGE_POLICY" "$source_file" "$project_dir" > "$target.tmp.$$"; then
+    local profiles
+    profiles="$(compose_profile_args)" || fail 'Cannot resolve guarded Compose profiles'
+    if ! STACKARR_GUARDED_PROFILES="$profiles" node "$ROOT_DIR/scripts/storage-control.cjs" override "$STACKARR_STORAGE_POLICY" "$source_file" "$project_dir" > "$target.tmp.$$"; then
         rm -f "$target.tmp.$$"
         fail 'Cannot generate guarded Compose topology'
     fi

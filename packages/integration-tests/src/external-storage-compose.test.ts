@@ -57,6 +57,12 @@ test('real Compose merge forbids bind-path creation and daemon restart for every
     );
     assert.deepEqual(JSON.parse(cliText), JSON.parse(text), 'CLI uses the same portable Compose render path');
     assert.ok(!cliText.includes('fixture-only'), 'CLI must omit rendered credentials');
+    const selected = control.composeOverride(policy, compose, base, '--profile\nstackarr\n--profile\nfileflows');
+    assert.ok(selected['x-stackarr-login-services'].includes('fileflows'));
+    assert.ok(!selected['x-stackarr-login-services'].includes('tdarr'));
+    assert.ok(selected.services.tdarr, 'disabled apps retain storage guards, not login authority');
+    assert.throws(() => control.composeOverride(policy, compose, base, '--profile\n*'));
+    fs.writeFileSync(override, JSON.stringify(selected));
     const merged = read(['-f', override]);
     assert.deepEqual(Object.keys(merged.services), Object.keys(base.services));
     for (const [name, service] of Object.entries(merged.services) as [string, any][]) {
