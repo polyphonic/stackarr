@@ -104,8 +104,9 @@ trap 'fixture_guard "$BASH_COMMAND"' DEBUG
   };
 }
 
-// There are 36 setup reads before the three automation confirmations. Keep the
+// Include the optional FileFlows prompt before automation confirmations. Keep the
 // denials even with correct input: prompt additions must fail, not install jobs.
-export function initAnswers(existing: boolean, automation = ['n', 'n', 'n'], setupReads = 36) {
+export const setupPromptCount = 37;
+export function initAnswers(existing: boolean, automation = ['n', 'n', 'n'], setupReads = setupPromptCount) {
   return [...(existing ? ['y'] : []), ...Array(setupReads).fill(''), ...automation].join('\n') + '\n';
 }

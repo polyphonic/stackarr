@@ -1,6 +1,7 @@
 import * as nodeCrypto from 'node:crypto';
 import * as nodeFs from 'node:fs';
 import { databaseExists, readJsonSetting, writeJsonSetting } from './database';
+import { projectDatabaseEndpoints } from './databaseEndpoints';
 import { validatePostgresBackupConfig } from './postgresBackup';
 import { validatePrivacyConfig } from './privacyConfig';
 
@@ -79,6 +80,12 @@ export const managedEnvDefaults: StackarrEnv = {
   ENABLE_SEERR: 'false',
   STACKARR_CONFIGURE_SEERR: 'false',
   ENABLE_PULSARR: 'true',
+  ENABLE_FILEFLOWS: 'false',
+  FILEFLOWS_IMAGE: 'revenz/fileflows:stable',
+  FILEFLOWS_WEB_PORT: '19200',
+  FILEFLOWS_API_TOKEN: '',
+  FILEFLOWS_POSTGRES_ENABLED: 'false',
+  FILEFLOWS_POSTGRES_PASSWORD: '',
   ENABLE_TDARR: 'false',
   TDARR_URL: 'http://127.0.0.1:8265',
   TDARR_API_URL: 'http://127.0.0.1:8266',
@@ -103,6 +110,17 @@ export const managedEnvDefaults: StackarrEnv = {
   ENABLE_BACKUP: 'true',
   STACKARR_PG_BACKUP_ENABLED: 'false',
   STACKARR_PG_BACKUP_URL: '',
+  STACKARR_PG_BACKUP_RETENTION_COUNT: '4',
+  STACKARR_PG_BACKUP_SOURCE_HOST: '',
+  STACKARR_PG_BACKUP_SOURCE_PORT: '',
+  STACKARR_PG_BACKUP_SOURCE_INSTANCE_ID: '',
+  STACKARR_PG_BACKUP_SOURCE_CLIENT_BIN: '',
+  STACKARR_PG_BACKUP_SOURCE_CLIENT_MAJOR: '',
+  STACKARR_PG_BACKUP_SOURCE_USER: '',
+  STACKARR_PG_BACKUP_SOURCE_PASSWORD: '',
+  STACKARR_PG_BACKUP_SOURCE_TLS_MODE: '',
+  STACKARR_PG_BACKUP_SOURCE_TLS_ROOT_CERT: '',
+  STACKARR_PG_BACKUP_SOURCE_EXCLUSIONS: '',
   STACKARR_PG_BACKUP_SCHEDULE: 'daily',
   STACKARR_PG_BACKUP_TIME: '03:00',
   STACKARR_PG_BACKUP_WEEKDAY: 'Sun',
@@ -416,6 +434,17 @@ export const managedEnvDefaults: StackarrEnv = {
   YOUTARR_DB_IMAGE: 'mariadb:10.11',
   ROMM_DB_IMAGE: '',
   STACKARR_DATABASE_MODE: 'app-default',
+  POSTGRES_DEPLOYMENT_MODE: 'managed',
+  POSTGRES_HOST_ADDRESS: '',
+  POSTGRES_HOST_PORT: '',
+  POSTGRES_INSTANCE_ID: '',
+  POSTGRES_HOST_CLIENT_BIN: '',
+  POSTGRES_HOST: '',
+  POSTGRES_PORT: '',
+  REDIS_DEPLOYMENT_MODE: 'managed',
+  REDIS_HOST: '',
+  REDIS_PORT: '',
+  YOUTARR_DATABASE_DEPLOYMENT_MODE: 'managed',
   DATABASE_IMAGE: 'timescale/timescaledb-ha:pg18.1-ts2.25.0',
   DATABASE_PGDATA: '',
   DATABASE_BIND_IP: '127.0.0.1',
@@ -568,11 +597,12 @@ export function readEnv(): StackarrEnv {
 
 export function writeEnvConfig(next: StackarrEnv): StackarrEnv {
   const current = readEnv();
-  const merged = mergeEditableEnv(current, next);
+  const merged = projectDatabaseEndpoints(mergeEditableEnv(current, next));
   // Only a URL matching the pre-write credentials is ours to rotate. An
   // already-inconsistent stored URL has no reliable provenance; leave it alone.
   if (
     current.ENABLE_TRACEARR === 'true' &&
+    !['external', 'independent'].includes(merged.POSTGRES_DEPLOYMENT_MODE || 'managed') &&
     isManagedTracearrPostgresUrl(current.TRACEARR_DATABASE_URL, current) &&
     (!next.TRACEARR_DATABASE_URL || next.TRACEARR_DATABASE_URL === current.TRACEARR_DATABASE_URL)
   ) {
@@ -582,6 +612,26 @@ export function writeEnvConfig(next: StackarrEnv): StackarrEnv {
       merged.TRACEARR_POSTGRES_DATABASE || 'tracearr'
     );
   }
+  if (
+    merged.STACKARR_PG_BACKUP_ENABLED === 'true' &&
+    current.STACKARR_PG_BACKUP_ENABLED === 'true' &&
+    (merged.POSTGRES_DEPLOYMENT_MODE !== current.POSTGRES_DEPLOYMENT_MODE ||
+      Object.keys(merged).some(
+        (key) =>
+          (key.startsWith('STACKARR_PG_BACKUP_SOURCE_') ||
+            (merged.POSTGRES_DEPLOYMENT_MODE === 'independent' &&
+              [
+                'POSTGRES_HOST_ADDRESS',
+                'POSTGRES_HOST_PORT',
+                'POSTGRES_INSTANCE_ID',
+                'POSTGRES_HOST_CLIENT_BIN',
+                'DATABASE_SUPERUSER',
+                'DATABASE_SUPERUSER_PASSWORD'
+              ].includes(key))) &&
+          merged[key] !== current[key]
+      ))
+  )
+    throw new Error('Disable scheduled PostgreSQL backup before changing its source mode or capabilities.');
   validatePostgresBackupConfig(merged);
   validatePrivacyConfig(merged);
   if (merged.ROMM_WEB_SERVER_CONCURRENCY && !/^(?:[1-9]|1[0-6])$/.test(merged.ROMM_WEB_SERVER_CONCURRENCY)) {
@@ -601,7 +651,10 @@ export function redactEnv(env: StackarrEnv): StackarrEnv {
   return Object.fromEntries(
     Object.entries(env).map(([key, value]) => [
       key,
-      key === 'STACKARR_PG_BACKUP_URL' || key === 'GLUETUN_WIREGUARD_CONFIG' || key === 'CLOUDFLARE_API_TOKEN'
+      key === 'STACKARR_PG_BACKUP_URL' ||
+      key === 'STACKARR_PG_BACKUP_SOURCE_PASSWORD' ||
+      key === 'GLUETUN_WIREGUARD_CONFIG' ||
+      key === 'CLOUDFLARE_API_TOKEN'
         ? value
           ? '********'
           : ''
@@ -647,7 +700,12 @@ function envConfigChanged(config: StackarrEnv, current: StackarrEnv, protectedKe
 }
 
 export function isCurrentPasswordProtectedConfigKey(key: string) {
-  return isCredentialConfigKey(key) || isControlPlaneBoundaryConfigKey(key);
+  return (
+    key.startsWith('STACKARR_PG_BACKUP_SOURCE_') ||
+    ['POSTGRES_HOST_ADDRESS', 'POSTGRES_HOST_PORT', 'POSTGRES_INSTANCE_ID', 'POSTGRES_HOST_CLIENT_BIN'].includes(key) ||
+    isCredentialConfigKey(key) ||
+    isControlPlaneBoundaryConfigKey(key)
+  );
 }
 
 export function isCredentialConfigKey(key: string) {
@@ -796,7 +854,7 @@ function withRuntimeDefaults(env: StackarrEnv): StackarrEnv {
   merged.TDARR_MEDIA_ROOT ||= merged.MEDIA_ROOT;
   if (flagValue(merged.ENABLE_TDARR)) merged.TDARR_API_KEY ||= `tapi_${nodeCrypto.randomBytes(24).toString('hex')}`;
 
-  return merged;
+  return projectDatabaseEndpoints(merged);
 }
 
 function applyAppDependencyRules(env: StackarrEnv) {
@@ -957,7 +1015,10 @@ function applyTracearrSecretDefaults(env: StackarrEnv, databasePassword: string)
 
   env.TRACEARR_DB_PASSWORD = env.TRACEARR_DB_PASSWORD || databasePassword || nodeCrypto.randomBytes(24).toString('hex');
   env.TRACEARR_POSTGRES_PASSWORD = env.TRACEARR_POSTGRES_PASSWORD || env.TRACEARR_DB_PASSWORD;
-  if (isManagedTracearrPostgresUrl(env.TRACEARR_DATABASE_URL, env)) {
+  if (
+    !['external', 'independent'].includes(env.POSTGRES_DEPLOYMENT_MODE || 'managed') &&
+    isManagedTracearrPostgresUrl(env.TRACEARR_DATABASE_URL, env)
+  ) {
     env.TRACEARR_DATABASE_URL = buildPostgresUrl(
       env.TRACEARR_POSTGRES_USER || 'tracearr',
       env.TRACEARR_POSTGRES_PASSWORD,
@@ -1170,7 +1231,8 @@ export function isSecretKey(key: string): boolean {
     normalized === 'STACKARR_PG_BACKUP_URL' ||
     normalized === 'DATABASE_URL' ||
     normalized.endsWith('_DATABASE_URL') ||
-    normalized.endsWith('_DB_URL')
+    normalized.endsWith('_DB_URL') ||
+    normalized === 'TRACEARR_REDIS_URL'
   );
 }
 

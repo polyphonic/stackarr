@@ -48,6 +48,38 @@ class Container(NamedTuple):
     binds: tuple
 
 
+def vm_shutdown(item, boot):
+    # A process can handle SIGTERM before Docker records the other VM exits.
+    # Neither 143 alone nor proximity to a reboot proves this was a VM stop.
+    if not (item.phase == 'exited' and item.code == 143 and not item.oom and item.restart == 'no'
+            and 0 < item.started < boot - 120 <= item.finished < boot):
+        return False
+    log = Path.home() / '.orbstack/log/vmgr.1.log'
+    try:
+        if log.is_symlink() or not log.is_file():
+            return False
+        with log.open('rb') as stream:
+            info = os.fstat(stream.fileno())
+            if not item.finished <= info.st_mtime < boot:
+                return False
+            stream.seek(max(0, info.st_size - 65536))
+            lines = stream.read(65536).decode('utf-8', 'replace').splitlines()
+    except OSError:
+        return False
+    # The previous VM's supervisor timestamps are UTC with one-second resolution.
+    times = {time.strftime('%m-%d %H:%M:%S', time.gmtime(int(item.finished) - i)) for i in range(1, 11)}
+    shutdown = False
+    for line in lines:
+        event = re.fullmatch(r'📦 scon \| time="([0-9: -]+)" level=info msg=(.*)', line)
+        if not event or event[1] not in times:
+            continue
+        if event[2] == '"stopping all containers"':
+            shutdown = True
+        elif shutdown and event[2] == '"stopping container" container=docker':
+            return True
+    return False
+
+
 def cohort(rows, boot):
     candidates = [r for r in rows.values() if r.phase == 'exited' and r.code == 255
                   and not r.oom and r.restart == 'no' and 0 < r.started < boot <= r.finished <= boot + 900]
@@ -55,8 +87,37 @@ def cohort(rows, boot):
         return []
     require(max(r.finished for r in candidates) - min(r.finished for r in candidates) < 2,
             'ambiguous exit groups; review stopped services')
+    candidates.extend(r for r in rows.values() if vm_shutdown(r, boot))
     return sorted(candidates, key=lambda r: (FIRST.index(r.name) if r.name in FIRST else len(FIRST),
                                              r.name == 'pulsarr', r.name))
+
+
+def dependencies(item):
+    for dep in item.depends.split(','):
+        if not dep:
+            continue
+        parts = dep.split(':')
+        require(len(parts) >= 2 and parts[1] in ('service_started', 'service_healthy'),
+                'unsupported startup dependency: ' + item.name)
+        yield parts[0], parts[1]
+
+
+def startup_order(pending, running):
+    # Compose labels describe this installation, not the full optional catalog.
+    # Keep the existing priority for otherwise independent services.
+    available = set(running)
+    remaining = list(pending)
+    ordered = []
+    while remaining:
+        for item in remaining:
+            if all(name in available for name, _ in dependencies(item)):
+                remaining.remove(item)
+                available.add(item.name)
+                ordered.append(item)
+                break
+        else:
+            raise Hold('missing, stopped or cyclic startup dependency: ' + remaining[0].name)
+    return ordered
 
 
 def check_privacy(rows, provider):
@@ -106,13 +167,8 @@ def recover(ops, boot):
         require('database' in running and ops.ready(original['database']), 'database not ready')
     ops.load_settings(original.get('database'))
     check_privacy(original, ops.provider)
-    for item in pending:
-        for dep in item.depends.split(','):
-            if not dep:
-                continue
-            name, condition, *_ = dep.split(':')
-            require(name in running and condition in ('service_started', 'service_healthy'),
-                    'unavailable startup dependency: ' + item.name)
+    for item in startup_order(pending, running):
+        for name, condition in dependencies(item):
             if condition == 'service_healthy':
                 require(ops.ready(original[name]), 'dependency not healthy: ' + name)
         start(item)
@@ -164,12 +220,24 @@ class Host:
         self.directory = Path(os.environ['STACKARR_COMPOSE_PROJECT_DIR'])
         self.policy = self.state / 'storage-policy.json'
         self.provider = os.environ.get('PRIVACY_PROVIDER', 'off')
-        self.services = set(json.loads((self.directory / 'storage-override.json').read_text())['services'])
+        self.override = self.directory / 'storage-override.json'
+        self.services, self.catalog = self.managed_services()
         require(self.state.is_absolute() and self.directory.is_absolute() and
                 not (self.state / 'warp-routing-active').exists(), 'unsupported installation layout')
         fd = int(os.environ['STACKARR_MAINTENANCE_LOCK_FD'])
         require(os.path.samestat(os.fstat(fd), (self.state / 'maintenance.lock').stat()), 'invalid lock')
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def managed_services(self):
+        require(not self.override.is_symlink(), 'unexpected storage override')
+        model = json.loads(self.override.read_text())
+        services = model['services']
+        require(isinstance(services, dict) and services, 'invalid managed service inventory')
+        selected = model.get('x-stackarr-login-services')
+        require(isinstance(selected, list) and selected and all(
+            isinstance(name, str) and name in services and services[name].get('restart') == 'no'
+            for name in selected), 'missing or invalid login inventory; refresh the guarded Compose project')
+        return set(selected), set(services)
 
     def proof(self):
         require(not self.policy.is_symlink() and str(self.policy) == os.environ['STACKARR_STORAGE_POLICY'],
@@ -177,6 +245,7 @@ class Host:
         command('node', str(SCRIPTS / 'storage-control.cjs'), 'boot-check', str(self.policy), self.project)
 
     def inventory(self):
+        require(self.managed_services() == (self.services, self.catalog), 'managed service set changed during recovery')
         ids = command('docker', 'ps', '-aq', '--no-trunc', '--filter',
                       'label=com.docker.compose.project=' + self.project).split()
         require(ids and all(re.fullmatch('[a-f0-9]{64}', cid) for cid in ids), 'no existing project')
@@ -190,8 +259,14 @@ class Host:
             if oneoff == 'True' or name in ONESHOTS:
                 continue
             require(oneoff == 'False' and directory == str(self.directory) and name not in rows
-                    and re.fullmatch('[a-f0-9]{64}', digest) and re.fullmatch('[a-z][a-z0-9-]*', name)
-                    and (name in self.services or name == gateway == 'gluetun'), 'unexpected Compose generation')
+                    and re.fullmatch('[a-f0-9]{64}', digest) and re.fullmatch('[a-z][a-z0-9-]*', name),
+                    'unexpected Compose generation')
+            # Privacy gateways are applied separately from normal app profiles.
+            if name not in self.services and not (name == gateway == self.provider and name in GATEWAYS):
+                # A retired profile may have an old stopped container. Never
+                # start it or require its retired bind paths to recover other apps.
+                require(name in self.catalog and phase == 'exited', 'unmanaged service: ' + name)
+                continue
             binds = tuple(m['Source'] for m in mounts if m['Type'] == 'bind' and m['Source'] != '/var/run/docker.sock')
             require(all(Path(p).is_absolute() and Path(p).exists() for p in binds), 'missing bind: ' + name)
             rows[name] = Container(name, cid, phase, code, oom, restart, timestamp(started), timestamp(finished),

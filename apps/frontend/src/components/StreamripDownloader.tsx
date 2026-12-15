@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { stackarrFetch } from './clientApi';
 import styles from './ServiceDirectory.module.css';
 import { Badge } from './ui';
+import { visiblePoll } from './visiblePoll';
 
 type StreamripJob = {
   id: string;
@@ -67,10 +68,14 @@ export function StreamripDownloader({ open, onClose }: { open: boolean; onClose:
     [albums, selectedAlbumId]
   );
 
-  const refreshStatus = useCallback(async () => {
-    const response = await stackarrFetch('/api/v1/downloaders/streamrip');
-    const body = await response.json().catch(() => null);
-    if (body) setStatus(body);
+  const refreshStatus = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const response = await stackarrFetch('/api/v1/downloaders/streamrip', { signal });
+      const body = await response.json().catch(() => null);
+      if (body && !signal?.aborted) setStatus(body);
+    } catch {
+      // Keep the last known Streamrip status if a poll is cancelled or misses.
+    }
   }, []);
 
   const loadAlbums = useCallback(
@@ -149,10 +154,9 @@ export function StreamripDownloader({ open, onClose }: { open: boolean; onClose:
   }
 
   useEffect(() => {
-    void refreshStatus();
-    const interval = window.setInterval(() => void refreshStatus(), 5000);
-    return () => window.clearInterval(interval);
-  }, [refreshStatus]);
+    if (!open) return;
+    return visiblePoll(refreshStatus, () => 5000, true);
+  }, [open, refreshStatus]);
 
   useEffect(() => {
     if (!open) return;

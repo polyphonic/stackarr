@@ -266,16 +266,20 @@ default_stackarr_database_file() {
 }
 
 load_sqlite_runtime_config() {
+    local strict="${1:-}"
     local db_file
     db_file="$(default_stackarr_database_file)"
     local exporter="$ROOT_DIR/scripts/runtime-config-export.cjs"
     [[ -n "${STACKARR_DATABASE_URL:-}" || -f "$db_file" ]] || return 0
-    [[ -f "$exporter" ]] || return 0
-    command -v node >/dev/null 2>&1 || return 0
+    if [[ ! -f "$exporter" ]] || ! command -v node >/dev/null 2>&1; then
+        [[ "$strict" != strict ]]
+        return $?
+    fi
 
     local exports
     if ! exports="$(STACKARR_DATABASE_FILE="$db_file" node "$exporter")"; then
-        return 0
+        [[ "$strict" != strict ]]
+        return $?
     fi
 
     [[ -n "$exports" ]] || return 0
@@ -378,6 +382,7 @@ load_postgres_runtime_config_from_host() {
 
 load_postgres_runtime_config_through_database() {
     [[ "$(lowercase "${STACKARR_DATABASE_MODE:-}")" == "postgres" || -n "${STACKARR_DATABASE_URL:-}" ]] || return 1
+    [[ "${POSTGRES_DEPLOYMENT_MODE:-managed}" == managed ]] || return 1
     stackarr_runtime_is_container && return 1
     command -v python3 >/dev/null 2>&1 || return 1
 
@@ -426,27 +431,40 @@ load_postgres_runtime_config() {
     # The Compose exec helpers prepare generated files. Login must not render
     # anything, and the enrolled database may itself need recovery first.
     if [[ "${STACKARR_RUN_SOURCE:-}" == startup ]]; then
-        if load_postgres_runtime_config_from_host; then
-            export STACKARR_BOOT_DATABASE_READY=true
-            return 0
-        fi
+        local attempt=1 attempts=1
+        unset STACKARR_BOOT_DATABASE_READY
+        # Independent servers can still be opening their data directories at login.
+        # Never wait here for a bundled container that recovery must start first.
+        [[ "${POSTGRES_DEPLOYMENT_MODE:-managed}" != independent ]] || attempts=12
+        while (( attempt <= attempts )); do
+            if load_postgres_runtime_config_from_host; then
+                export STACKARR_BOOT_DATABASE_READY=true
+                return 0
+            fi
+            (( attempt < attempts )) || break
+            sleep 10
+            attempt=$((attempt + 1))
+        done
         return 1
     fi
     load_postgres_runtime_config_through_app || \
-        load_postgres_runtime_config_through_database || \
+        { [[ "${POSTGRES_DEPLOYMENT_MODE:-managed}" == managed ]] && load_postgres_runtime_config_through_database; } || \
         load_postgres_runtime_config_from_host
 }
 
 installed_managed_database() {
+    [[ "${POSTGRES_DEPLOYMENT_MODE:-managed}" == managed ]] || return 1
     local project source
-    project="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' database 2>/dev/null)" || return 1
+    project="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' database </dev/null 2>/dev/null)" || return 1
     [[ "$project" == "${STACKARR_COMPOSE_PROJECT_NAME:-stackarr}" ]] || return 1
-    source="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql"}}{{.Source}}{{end}}{{end}}' database 2>/dev/null)" || return 1
+    source="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql"}}{{.Source}}{{end}}{{end}}' database </dev/null 2>/dev/null)" || return 1
     [[ "$source" == "${APP_ROOT:-$(default_app_root)}/config/database" ]]
 }
 
 start_existing_database_for_runtime_config() {
     [[ "$(lowercase "${STACKARR_DATABASE_MODE:-}")" == "postgres" ]] || return 1
+    [[ "${POSTGRES_DEPLOYMENT_MODE:-managed}" == managed ]] || return 1
+    installed_managed_database || return 1
     ensure_docker_runtime
     docker inspect database >/dev/null 2>&1 || return 1
     docker start database >/dev/null
@@ -486,9 +504,10 @@ import sys
 
 env_file = sys.argv[1]
 include = re.compile(
+    r"^(POSTGRES_(DEPLOYMENT_MODE|HOST|PORT)|REDIS_(DEPLOYMENT_MODE|HOST|PORT))$|"
     r"^(PRIVACY_PROVIDER|APP_ROOT|CONFIG_ROOT|STATE_ROOT|LOG_ROOT|MEDIA_ROOT|MEDIA_PATH_LAYOUT|CONTAINER_.*|MUSIC_ROOT|DOWNLOADS_ROOT|TORRENT_ARCHIVE_ROOT|BOOKS_ROOT|GAMES_ROOT|BACKUP_ROOT|BACKUP_STAGING_ROOT|"
     r"COMPOSE_PROJECT_NAME|TIMEZONE|PUID|PGID|USERNAME|PASSWORD|USER_EMAIL|PREFERRED_TORRENT_CLIENT|"
-    r"STACKARR_.*|ENABLE_.*|PLEX_.*|JELLYFIN_.*|BOOKORBIT_.*|IMMICH_.*|ROMM_.*|QUESTARR_.*|YOUTARR_.*|DATABASE_.*|SEERR_.*|PULSARR_.*|TDARR_.*|MAINTAINERR_.*|CLEANUPARR_.*|MOSQUITTO_.*|HOMEASSISTANT_.*|FRIGATE_.*|AGREGARR_.*|TRACEARR_.*|BAZARR_.*|"
+    r"STACKARR_.*|ENABLE_.*|PLEX_.*|JELLYFIN_.*|BOOKORBIT_.*|IMMICH_.*|ROMM_.*|QUESTARR_.*|YOUTARR_.*|DATABASE_.*|SEERR_.*|PULSARR_.*|TDARR_.*|FILEFLOWS_.*|MAINTAINERR_.*|CLEANUPARR_.*|MOSQUITTO_.*|HOMEASSISTANT_.*|FRIGATE_.*|AGREGARR_.*|TRACEARR_.*|BAZARR_.*|"
     r"PROWLARR_.*|RADARR.*|SONARR.*|LIDARR_.*|TIDARR_.*|TINYMEDIAMANAGER_.*|"
     r"TRANSMISSION_.*|QBITTORRENT_.*|RECYCLARR_.*|FLARESOLVERR_.*|"
     r"BACKUP_.*|UPDATE_.*|DOWNLOAD_.*|CLOUDFLARE_.*|CLOUDFLARED_.*)$"
@@ -583,9 +602,9 @@ configure_docker_environment() {
     local current_context=""
 
     if [[ -z "$requested_context" && "$(uname -s 2>/dev/null || true)" == "Darwin" && "$(command -v docker || true)" ]]; then
-        current_context="$(docker context show 2>/dev/null || true)"
+        current_context="$(docker context show </dev/null 2>/dev/null || true)"
         if [[ "${DOCKER_HOST:-}" == *arcbox* || "$current_context" == *arcbox* ]]; then
-            if docker context inspect orbstack >/dev/null 2>&1; then
+            if docker context inspect orbstack </dev/null >/dev/null 2>&1; then
                 requested_context="orbstack"
             fi
         fi
@@ -655,20 +674,28 @@ load_env() {
     # Host commands cannot resolve the Compose-only `database` hostname. Read
     # PostgreSQL-backed settings through the running Stackarr controller first.
     # An installed database is authoritative even when bootstrap flags are stale.
-    if ! stackarr_runtime_is_container && installed_managed_database; then
+    if ! stackarr_runtime_is_container && [[ "${POSTGRES_DEPLOYMENT_MODE:-managed}" == managed ]] && installed_managed_database; then
         STACKARR_DATABASE_MODE=postgres
     fi
     if [[ "$(lowercase "${STACKARR_DATABASE_MODE:-}")" == "postgres" || -n "${STACKARR_DATABASE_URL:-}" ]]; then
+        # A URL is authoritative even if an inherited mode still says SQLite.
+        STACKARR_DATABASE_MODE=postgres
         if ! load_postgres_runtime_config; then
             # Host startup may still need to start the existing database first.
             # Containers already have database access: never use inherited
             # credentials to reconcile roles or recreate services after a failed read.
-            if stackarr_runtime_is_container; then
+            # Native/external installations need not retain any SQLite file.
+            # Missing legacy state is never evidence of a fresh installation.
+            if stackarr_runtime_is_container || [[ "${POSTGRES_DEPLOYMENT_MODE:-managed}" != managed ]]; then
                 fail "Unable to load authoritative PostgreSQL runtime settings; refusing inherited credentials"
             fi
+            # Managed first-install and stopped-database recovery retain the
+            # existing startup contract. External stores must already exist.
         fi
     else
-        load_sqlite_runtime_config
+        if ! load_sqlite_runtime_config "${1:-}"; then
+            fail "Unable to load authoritative SQLite runtime settings; backup cancelled"
+        fi
     fi
     load_browser_link_runtime_settings
 
@@ -734,6 +761,12 @@ load_env() {
     : "${ENABLE_SEERR:=false}"
     : "${STACKARR_CONFIGURE_SEERR:=false}"
     : "${ENABLE_PULSARR:=true}"
+    : "${ENABLE_FILEFLOWS:=false}"
+    : "${FILEFLOWS_IMAGE:=revenz/fileflows:stable}"
+    : "${FILEFLOWS_WEB_PORT:=19200}"
+    : "${FILEFLOWS_API_TOKEN:=}"
+    : "${FILEFLOWS_POSTGRES_ENABLED:=false}"
+    : "${FILEFLOWS_POSTGRES_PASSWORD:=}"
     : "${ENABLE_TDARR:=false}"
     : "${TDARR_URL:=http://127.0.0.1:8265}"
     : "${TDARR_API_URL:=http://127.0.0.1:8266}"
@@ -1264,6 +1297,17 @@ load_env() {
     : "${BACKUP_ENCRYPTION:=keyfile}"
     : "${STACKARR_PG_BACKUP_ENABLED:=false}"
     : "${STACKARR_PG_BACKUP_URL:=}"
+    : "${STACKARR_PG_BACKUP_RETENTION_COUNT:=4}"
+    : "${STACKARR_PG_BACKUP_SOURCE_HOST:=}"
+    : "${STACKARR_PG_BACKUP_SOURCE_PORT:=}"
+    : "${STACKARR_PG_BACKUP_SOURCE_INSTANCE_ID:=}"
+    : "${STACKARR_PG_BACKUP_SOURCE_CLIENT_BIN:=}"
+    : "${STACKARR_PG_BACKUP_SOURCE_CLIENT_MAJOR:=}"
+    : "${STACKARR_PG_BACKUP_SOURCE_USER:=}"
+    : "${STACKARR_PG_BACKUP_SOURCE_PASSWORD:=}"
+    : "${STACKARR_PG_BACKUP_SOURCE_TLS_MODE:=}"
+    : "${STACKARR_PG_BACKUP_SOURCE_TLS_ROOT_CERT:=}"
+    : "${STACKARR_PG_BACKUP_SOURCE_EXCLUSIONS:=}"
     : "${STACKARR_PG_BACKUP_SCHEDULE:=daily}"
     : "${STACKARR_PG_BACKUP_TIME:=03:00}"
     : "${STACKARR_PG_BACKUP_WEEKDAY:=Sun}"
@@ -1313,7 +1357,10 @@ load_env() {
     esac
     export TORRENT_ARCHIVE_ROOT MEDIA_PATH_LAYOUT
     export STACKARR_REPO_ROOT STACKARR_DATABASE_FILE STACKARR_DATABASE_DIR STACKARR_DATABASE_MODE STACKARR_DATABASE_URL STACKARR_LOG_DATABASE_URL STACKARR_POSTGRES_DATABASE STACKARR_POSTGRES_MAIN_DATABASE STACKARR_POSTGRES_LOG_DATABASE STACKARR_POSTGRES_USER STACKARR_POSTGRES_PASSWORD COMPOSE_PROJECT_NAME TIMEZONE PUID PGID MEDIA_ROOT MUSIC_ROOT DOWNLOADS_ROOT APP_ROOT CONFIG_ROOT STATE_ROOT LOG_ROOT PLEX_CONFIG_PATH PLEX_PREFS_PATH PLEX_INSTALL_MODE JELLYFIN_INSTALL_MODE JELLYFIN_CONFIG_PATH ENABLE_MOVIES ENABLE_TV_SHOWS ENABLE_4K_SERVARR ENABLE_BAZARR ENABLE_LIDARR ENABLE_BOOKORBIT ENABLE_IMMICH ENABLE_ROMM BOOKORBIT_JWT_SECRET BOOKORBIT_SETUP_TOKEN BOOKORBIT_DATABASE_URL BOOKORBIT_POSTGRES_DATABASE BOOKORBIT_POSTGRES_USER BOOKORBIT_POSTGRES_PASSWORD BOOKORBIT_IMAGE BOOKORBIT_BIND_IP BOOKORBIT_WEB_PORT BOOKORBIT_CONTAINER_PORT BOOKORBIT_URL BOOKORBIT_APP_URL BOOKORBIT_CLIENT_URL BOOKS_ROOT DATABASE_IMAGE DATABASE_PGDATA DATABASE_BIND_IP DATABASE_HOST_PORT DATABASE_NAME DATABASE_SUPERUSER DATABASE_SUPERUSER_PASSWORD REDIS_IMAGE SEERR_DB_TYPE SEERR_POSTGRES_DATABASE SEERR_POSTGRES_USER SEERR_POSTGRES_PASSWORD PULSARR_DB_TYPE PULSARR_DB_PATH PULSARR_DB_HOST PULSARR_DB_PORT PULSARR_DB_NAME PULSARR_DB_USER PULSARR_DB_PASSWORD PULSARR_POSTGRES_DATABASE PULSARR_POSTGRES_USER PULSARR_POSTGRES_PASSWORD BAZARR_POSTGRES_ENABLED BAZARR_POSTGRES_HOST BAZARR_POSTGRES_PORT BAZARR_POSTGRES_DATABASE BAZARR_POSTGRES_USER BAZARR_POSTGRES_PASSWORD PROWLARR_POSTGRES_HOST PROWLARR_POSTGRES_PORT PROWLARR_POSTGRES_MAIN_DATABASE PROWLARR_POSTGRES_LOG_DATABASE PROWLARR_POSTGRES_USER PROWLARR_POSTGRES_PASSWORD RADARR_POSTGRES_HOST RADARR_POSTGRES_PORT RADARR_POSTGRES_MAIN_DATABASE RADARR_POSTGRES_LOG_DATABASE RADARR_POSTGRES_USER RADARR_POSTGRES_PASSWORD RADARR4K_POSTGRES_HOST RADARR4K_POSTGRES_PORT RADARR4K_POSTGRES_MAIN_DATABASE RADARR4K_POSTGRES_LOG_DATABASE RADARR4K_POSTGRES_USER RADARR4K_POSTGRES_PASSWORD SONARR_POSTGRES_HOST SONARR_POSTGRES_PORT SONARR_POSTGRES_MAIN_DATABASE SONARR_POSTGRES_LOG_DATABASE SONARR_POSTGRES_USER SONARR_POSTGRES_PASSWORD SONARR4K_POSTGRES_HOST SONARR4K_POSTGRES_PORT SONARR4K_POSTGRES_MAIN_DATABASE SONARR4K_POSTGRES_LOG_DATABASE SONARR4K_POSTGRES_USER SONARR4K_POSTGRES_PASSWORD LIDARR_POSTGRES_HOST LIDARR_POSTGRES_PORT LIDARR_POSTGRES_MAIN_DATABASE LIDARR_POSTGRES_LOG_DATABASE LIDARR_POSTGRES_USER LIDARR_POSTGRES_PASSWORD ENABLE_TINYMEDIAMANAGER ENABLE_RECYCLARR ENABLE_FLARESOLVERR ENABLE_TIDARR ENABLE_SEERR STACKARR_CONFIGURE_SEERR ENABLE_PULSARR ENABLE_TRACEARR STACKARR_MOVIE_PROFILE_PRESET STACKARR_MOVIE_4K_PROFILE_PRESET STACKARR_TV_PROFILE_PRESET STACKARR_TV_4K_PROFILE_PRESET STACKARR_MUSIC_PROFILE_PRESET STACKARR_MOVIE_DEFAULT_PROFILE STACKARR_MOVIE_4K_DEFAULT_PROFILE STACKARR_TV_DEFAULT_PROFILE STACKARR_TV_4K_DEFAULT_PROFILE STACKARR_MUSIC_DEFAULT_PROFILE ENABLE_BACKUP STACKARR_API_KEY STACKARR_DOCKER_CONTEXT USERNAME PASSWORD USER_EMAIL TRANSMISSION_URL QBITTORRENT_URL PROWLARR_URL RADARR_URL RADARR_4K_URL RADARR4K_URL SONARR_URL SONARR_4K_URL SONARR4K_URL LIDARR_URL BAZARR_URL SEERR_URL PULSARR_URL TRACEARR_URL PLEX_URL JELLYFIN_URL TINYMEDIAMANAGER_URL FLARESOLVERR_URL TRANSMISSION_IMAGE QBITTORRENT_IMAGE RADARR_IMAGE SONARR_IMAGE PROWLARR_IMAGE BAZARR_IMAGE SEERR_IMAGE RECYCLARR_IMAGE FLARESOLVERR_IMAGE LIDARR_IMAGE TIDARR_IMAGE TINYMEDIAMANAGER_IMAGE TRANSMISSION_BIND_IP TRANSMISSION_TORRENT_PORT QBITTORRENT_BIND_IP QBITTORRENT_WEBUI_PORT QBITTORRENT_TORRENT_PORT PLEX_IMAGE PLEX_DOCKER_PORT JELLYFIN_IMAGE JELLYFIN_DOCKER_PORT STACKARR_WEB_ENABLED STACKARR_IMAGE STACKARR_BIND_IP STACKARR_WEB_PORT STACKARR_TELEMETRY_FEATURE_ENABLED STACKARR_TELEMETRY_ENABLED STACKARR_TELEMETRY_ENDPOINT STACKARR_TELEMETRY_CHANNEL STACKARR_TELEMETRY_INGEST_KEY PULSARR_IMAGE SEERR_BIND_IP PULSARR_BIND_IP PULSARR_PORT PULSARR_AUTHENTICATION_METHOD PULSARR_COOKIE_SECURED PREFERRED_TORRENT_CLIENT BACKUP_ROOT BACKUP_STAGING_ROOT BACKUP_TIME BACKUP_SCHEDULE BACKUP_WEEKDAY BACKUP_RETENTION_COUNT BACKUP_ENCRYPTION ENABLE_SCHEDULED_UPDATES UPDATE_TIME UPDATE_WEEKDAY DOWNLOAD_INCOMPLETE_NAME DOWNLOAD_COMPLETE_NAME RADARR_CATEGORY RADARR_4K_CATEGORY SONARR_CATEGORY SONARR_4K_CATEGORY LIDARR_CATEGORY PLEX_BACKUP_MODE CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_ZONE_ID CLOUDFLARED_TUNNEL_NAME CLOUDFLARED_TUNNEL_ID CLOUDFLARED_METRICS_PORT CLOUDFLARED_BIN CLOUDFLARED_TOKEN_FILE CLOUDFLARED_KEEP_LAN CLOUDFLARE_ROUTE_MANAGED CLOUDFLARE_TUNNEL_ROUTES CLOUDFLARE_ACCESS_ENABLED CLOUDFLARE_ACCESS_ALLOWED_EMAILS CLOUDFLARE_ACCESS_SESSION_DURATION SEERR_ORIGIN_URL STACKARR_SERVICE_URL_MODE STACKARR_SERVICE_URL_SCHEME STACKARR_SERVICE_URL_HOST_SUFFIX STACKARR_UNIFY_SERVICE_URLS
-    export STACKARR_PG_BACKUP_ENABLED STACKARR_PG_BACKUP_URL STACKARR_PG_BACKUP_SCHEDULE STACKARR_PG_BACKUP_TIME STACKARR_PG_BACKUP_WEEKDAY STACKARR_PG_BACKUP_TIMEZONE
+    export STACKARR_PG_BACKUP_ENABLED STACKARR_PG_BACKUP_URL STACKARR_PG_BACKUP_RETENTION_COUNT STACKARR_PG_BACKUP_SCHEDULE STACKARR_PG_BACKUP_TIME STACKARR_PG_BACKUP_WEEKDAY STACKARR_PG_BACKUP_TIMEZONE
+    export STACKARR_PG_BACKUP_SOURCE_HOST STACKARR_PG_BACKUP_SOURCE_PORT STACKARR_PG_BACKUP_SOURCE_INSTANCE_ID STACKARR_PG_BACKUP_SOURCE_CLIENT_BIN STACKARR_PG_BACKUP_SOURCE_CLIENT_MAJOR STACKARR_PG_BACKUP_SOURCE_USER STACKARR_PG_BACKUP_SOURCE_PASSWORD STACKARR_PG_BACKUP_SOURCE_TLS_MODE STACKARR_PG_BACKUP_SOURCE_TLS_ROOT_CERT STACKARR_PG_BACKUP_SOURCE_EXCLUSIONS
+    export ENABLE_FILEFLOWS FILEFLOWS_IMAGE FILEFLOWS_WEB_PORT FILEFLOWS_API_TOKEN
+    export FILEFLOWS_POSTGRES_ENABLED FILEFLOWS_POSTGRES_PASSWORD
     export ENABLE_TDARR TDARR_URL TDARR_API_URL TDARR_IMAGE TDARR_BIND_IP TDARR_WEB_PORT TDARR_SERVER_PORT TDARR_API_KEY TDARR_AUTH TDARR_INTERNAL_NODE TDARR_START_PAUSED TDARR_NODE_NAME TDARR_CACHE_ROOT TDARR_MEDIA_ROOT
     export ENABLE_MAINTAINERR MAINTAINERR_URL MAINTAINERR_IMAGE MAINTAINERR_BIND_IP MAINTAINERR_PORT MAINTAINERR_BASE_PATH MAINTAINERR_GITHUB_TOKEN MAINTAINERR_CLEANUP_PRESETS MAINTAINERR_PLEX_SERVER_URL MAINTAINERR_JELLYFIN_SERVER_URL MAINTAINERR_QBITTORRENT_URL
     export ENABLE_CLEANUPARR CLEANUPARR_URL CLEANUPARR_IMAGE CLEANUPARR_BIND_IP CLEANUPARR_PORT CLEANUPARR_AUTO_CONFIGURE CLEANUPARR_MALWARE_CRON CLEANUPARR_DATABASE_PROVIDER CLEANUPARR_POSTGRES_HOST CLEANUPARR_POSTGRES_PORT CLEANUPARR_POSTGRES_DATABASE CLEANUPARR_POSTGRES_USER CLEANUPARR_POSTGRES_PASSWORD CLAMAV_IMAGE CLAMAV_DATA_ROOT
@@ -1326,6 +1373,10 @@ load_env() {
     export ENABLE_QUESTARR QUESTARR_URL QUESTARR_APP_URL QUESTARR_ALLOWED_ORIGINS QUESTARR_IMAGE QUESTARR_BIND_IP QUESTARR_WEB_PORT QUESTARR_CONTAINER_PORT QUESTARR_DATA_ROOT QUESTARR_LIBRARY_ROOT QUESTARR_SQLITE_DB_PATH QUESTARR_JWT_SECRET QUESTARR_IGDB_CLIENT_ID QUESTARR_IGDB_CLIENT_SECRET QUESTARR_ROMM_IMPORT_ENABLED QUESTARR_ROMM_TRANSFER_MODE QUESTARR_ROMM_DOWNLOAD_ROOT QUESTARR_ROMM_LIBRARY_ROOT QUESTARR_ROMM_LIBRARY_MOUNT_MODE QUESTARR_ROMM_CLAMAV_ENABLED QUESTARR_ROMM_CLAMAV_HOST QUESTARR_ROMM_CLAMAV_PORT QUESTARR_ROMM_IMPORT_LIMIT
     export ENABLE_YOUTARR YOUTARR_URL YOUTARR_API_KEY YOUTARR_IMAGE YOUTARR_DB_IMAGE YOUTARR_BIND_IP YOUTARR_WEB_PORT YOUTARR_CONTAINER_PORT YOUTARR_OUTPUT_ROOT YOUTARR_CONFIG_ROOT YOUTARR_JOBS_ROOT YOUTARR_IMAGES_ROOT YOUTARR_DB_HOST YOUTARR_DB_PORT YOUTARR_DB_NAME YOUTARR_DB_USER YOUTARR_DB_PASSWORD YOUTARR_DB_ROOT_PASSWORD YOUTARR_LOGIN_ENABLED YOUTARR_ADMIN_USERNAME YOUTARR_ADMIN_PASSWORD YOUTARR_TRUST_PROXY YOUTARR_LOG_LEVEL YOUTARR_PLEX_URL
     export TRACEARR_URL TRACEARR_API_KEY TRACEARR_IMAGE TRACEARR_BIND_IP TRACEARR_PORT TRACEARR_DB_PASSWORD TRACEARR_POSTGRES_DATABASE TRACEARR_POSTGRES_USER TRACEARR_POSTGRES_PASSWORD TRACEARR_DATABASE_URL TRACEARR_JWT_SECRET TRACEARR_COOKIE_SECRET TRACEARR_LOG_LEVEL TRACEARR_CORS_ORIGIN
+    export POSTGRES_DEPLOYMENT_MODE POSTGRES_HOST POSTGRES_PORT REDIS_DEPLOYMENT_MODE REDIS_HOST REDIS_PORT YOUTARR_DATABASE_DEPLOYMENT_MODE YOUTARR_DB_HOST YOUTARR_DB_PORT TRACEARR_REDIS_URL IMMICH_DB_HOSTNAME IMMICH_DB_PORT IMMICH_REDIS_HOST IMMICH_REDIS_PORT
+    local endpoint_exports
+    endpoint_exports="$(node "$ROOT_DIR/scripts/database-endpoints.cjs" env)" || fail 'Invalid database endpoint settings'
+    eval "$endpoint_exports"
     export PULSARR_API_KEY BOOKORBIT_TOKEN BAZARR_API_KEY TINYMEDIAMANAGER_API_KEY TIDARR_URL TIDARR_API_KEY
     export TRANSMISSION_PASSWORD QBITTORRENT_PASSWORD PROWLARR_PASSWORD RADARR_PASSWORD RADARR4K_PASSWORD SONARR_PASSWORD SONARR4K_PASSWORD LIDARR_PASSWORD BAZARR_PASSWORD PULSARR_PASSWORD BOOKORBIT_PASSWORD TINYMEDIAMANAGER_PASSWORD
     # Legacy commands must not acquire a Node dependency merely by loading env.
@@ -1363,9 +1414,10 @@ from pathlib import Path
 
 target = Path(sys.argv[1])
 include = re.compile(
+    r"^(POSTGRES_(DEPLOYMENT_MODE|HOST|PORT)|REDIS_(DEPLOYMENT_MODE|HOST|PORT))$|"
     r"^(PRIVACY_PROVIDER|APP_ROOT|CONFIG_ROOT|STATE_ROOT|LOG_ROOT|MEDIA_ROOT|MEDIA_PATH_LAYOUT|CONTAINER_.*|MUSIC_ROOT|DOWNLOADS_ROOT|TORRENT_ARCHIVE_ROOT|BOOKS_ROOT|GAMES_ROOT|BACKUP_ROOT|BACKUP_STAGING_ROOT|"
     r"COMPOSE_PROJECT_NAME|TIMEZONE|PUID|PGID|USERNAME|PASSWORD|USER_EMAIL|PREFERRED_TORRENT_CLIENT|"
-    r"STACKARR_.*|ENABLE_.*|PLEX_.*|JELLYFIN_.*|BOOKORBIT_.*|IMMICH_.*|ROMM_.*|QUESTARR_.*|YOUTARR_.*|DATABASE_.*|SEERR_.*|PULSARR_.*|TDARR_.*|MAINTAINERR_.*|CLEANUPARR_.*|MOSQUITTO_.*|HOMEASSISTANT_.*|FRIGATE_.*|AGREGARR_.*|TRACEARR_.*|BAZARR_.*|"
+    r"STACKARR_.*|ENABLE_.*|PLEX_.*|JELLYFIN_.*|BOOKORBIT_.*|IMMICH_.*|ROMM_.*|QUESTARR_.*|YOUTARR_.*|DATABASE_.*|SEERR_.*|PULSARR_.*|TDARR_.*|FILEFLOWS_.*|MAINTAINERR_.*|CLEANUPARR_.*|MOSQUITTO_.*|HOMEASSISTANT_.*|FRIGATE_.*|AGREGARR_.*|TRACEARR_.*|BAZARR_.*|"
     r"PROWLARR_.*|RADARR.*|SONARR.*|LIDARR_.*|TIDARR_.*|TINYMEDIAMANAGER_.*|"
     r"TRANSMISSION_.*|QBITTORRENT_.*|RECYCLARR_.*|FLARESOLVERR_.*|"
     r"BACKUP_.*|UPDATE_.*|DOWNLOAD_.*|CLOUDFLARE_.*|CLOUDFLARED_.*)$"
@@ -1405,6 +1457,7 @@ def is_secret(key: str) -> bool:
         or key in {"STACKARR_DATABASE_URL", "STACKARR_LOG_DATABASE_URL", "STACKARR_PG_BACKUP_URL", "DATABASE_URL"}
         or key.endswith("_DATABASE_URL")
         or key.endswith("_DB_URL")
+        or key.endswith("_REDIS_URL")
     )
 
 lines = [
@@ -1619,6 +1672,9 @@ service_default_port() {
         pulsarr)
             printf '%s\n' "3003"
             ;;
+        fileflows)
+            printf '%s\n' "${FILEFLOWS_WEB_PORT:-19200}"
+            ;;
         tdarr)
             printf '%s\n' "${TDARR_WEB_PORT:-8265}"
             ;;
@@ -1678,6 +1734,9 @@ service_default_port() {
 
 service_container_port() {
     case "$1" in
+        fileflows)
+            printf '%s\n' 5000
+            ;;
         radarr4k)
             printf '%s\n' "7878"
             ;;
@@ -1864,6 +1923,7 @@ database_mode_is_postgres() {
 }
 
 database_required() {
+    [[ "${POSTGRES_DEPLOYMENT_MODE:-managed}" != external && "${POSTGRES_DEPLOYMENT_MODE:-managed}" != independent ]] || return 1
     if database_mode_is_postgres; then
         return 0
     fi
@@ -1908,6 +1968,7 @@ database_init_env_args() {
     for key in \
         DATABASE_SUPERUSER DATABASE_SUPERUSER_PASSWORD DATABASE_NAME STACKARR_DATABASE_MODE \
         ENABLE_MOVIES ENABLE_TV_SHOWS ENABLE_4K_SERVARR ENABLE_BAZARR ENABLE_LIDARR ENABLE_BOOKORBIT ENABLE_IMMICH ENABLE_ROMM ENABLE_SEERR ENABLE_PULSARR ENABLE_CLEANUPARR ENABLE_TRACEARR PULSARR_DB_TYPE CLEANUPARR_DATABASE_PROVIDER \
+        ENABLE_FILEFLOWS FILEFLOWS_POSTGRES_ENABLED FILEFLOWS_POSTGRES_PASSWORD \
         STACKARR_POSTGRES_DATABASE STACKARR_POSTGRES_MAIN_DATABASE STACKARR_POSTGRES_LOG_DATABASE STACKARR_POSTGRES_USER STACKARR_POSTGRES_PASSWORD \
         BOOKORBIT_POSTGRES_DATABASE BOOKORBIT_POSTGRES_USER BOOKORBIT_POSTGRES_PASSWORD \
         IMMICH_DB_USERNAME IMMICH_DB_DATABASE_NAME IMMICH_DB_PASSWORD IMMICH_DB_VECTOR_EXTENSION \
@@ -2165,6 +2226,9 @@ optional_service_enabled() {
         pulsarr)
             flag_enabled "$ENABLE_PULSARR"
             ;;
+        fileflows)
+            flag_enabled "$ENABLE_FILEFLOWS"
+            ;;
         tdarr)
             flag_enabled "$ENABLE_TDARR"
             ;;
@@ -2223,7 +2287,7 @@ compose_profile_args() {
         [[ -n "$profile" ]] || continue
         printf -- '--profile\n%s\n' "$profile"
     done < <(selected_media_server_profiles)
-    for profile in movies tv radarr4k sonarr4k bazarr lidarr bookorbit immich romm questarr youtarr tinymediamanager recyclarr flaresolverr tidarr seerr pulsarr tdarr maintainerr cleanuparr mosquitto homeassistant frigate agregarr tracearr; do
+    for profile in movies tv radarr4k sonarr4k bazarr lidarr bookorbit immich romm questarr youtarr tinymediamanager recyclarr flaresolverr tidarr seerr pulsarr fileflows tdarr maintainerr cleanuparr mosquitto homeassistant frigate agregarr tracearr; do
         if optional_service_enabled "$profile"; then
             printf -- '--profile\n%s\n' "$profile"
         fi
@@ -2252,7 +2316,7 @@ prune_disabled_service_cloudflare_route() {
 remove_disabled_optional_containers() {
     local service
 
-    for service in movies tv radarr4k sonarr4k bazarr lidarr bookorbit immich romm questarr youtarr tinymediamanager recyclarr flaresolverr tidarr seerr pulsarr tdarr maintainerr cleanuparr mosquitto homeassistant frigate agregarr tracearr; do
+    for service in movies tv radarr4k sonarr4k bazarr lidarr bookorbit immich romm questarr youtarr tinymediamanager recyclarr flaresolverr tidarr seerr pulsarr fileflows tdarr maintainerr cleanuparr mosquitto homeassistant frigate agregarr tracearr; do
         if ! optional_service_enabled "$service"; then
             prune_disabled_service_cloudflare_route "$service"
             stackarr_compose --profile "$service" rm -f -s "$service" >/dev/null 2>&1 || true
@@ -2270,7 +2334,7 @@ remove_disabled_optional_containers() {
         stackarr_compose --profile romm rm -f -s mariadb mysql romm-db >/dev/null 2>&1 || true
     fi
 
-    if ! optional_service_enabled youtarr; then
+    if [[ "${YOUTARR_DATABASE_DEPLOYMENT_MODE:-managed}" == managed ]] && ! optional_service_enabled youtarr; then
         stackarr_compose --profile youtarr rm -f -s youtarr-db >/dev/null 2>&1 || true
     fi
 }
@@ -2359,7 +2423,7 @@ ensure_docker_runtime() {
     require_command docker
     configure_docker_environment
 
-    docker info >/dev/null 2>&1 || fail "Docker runtime is not ready. Start a Docker-compatible engine before running Stackarr."
+    docker info </dev/null >/dev/null 2>&1 || fail "Docker runtime is not ready. Start a Docker-compatible engine before running Stackarr."
     ok "Docker runtime is ready"
 }
 
@@ -2423,7 +2487,7 @@ const path = require('node:path');
 const [app, config, archive] = process.argv.slice(2);
 const names = [
   'transmission', 'qbittorrent', 'sonarr', 'sonarr4k', 'radarr', 'radarr4k', 'hooks',
-  'database', 'prowlarr', 'bazarr', 'tinymediamanager', 'pulsarr',
+  'database', 'prowlarr', 'bazarr', 'tinymediamanager', 'pulsarr', 'fileflows/data',
   'maintainerr', 'cleanuparr', 'agregarr', 'tracearr', 'seerr',
   'plex', 'jellyfin', 'recyclarr', 'lidarr', 'tidarr', 'bookorbit'
 ];
@@ -2489,39 +2553,39 @@ prepare_compose_runtime_file() {
         node "$ROOT_DIR/scripts/media-paths.cjs" compose "$compose_file" || fail 'Cannot generate media mounts'
     fi
     prepare_storage_compose_override "$project_dir" "$compose_file"
+    if [[ "${POSTGRES_DEPLOYMENT_MODE:-managed}" != managed || "${REDIS_DEPLOYMENT_MODE:-managed}" != managed || "${YOUTARR_DATABASE_DEPLOYMENT_MODE:-managed}" != managed ]]; then
+        local rendered endpoint_override="$project_dir/database-endpoints-override.yml"
+        rendered="$(docker compose --project-name "${COMPOSE_PROJECT_NAME:-stackarr}" --project-directory "$project_dir" -f "$compose_file" --profile '*' config --format json)" || fail 'Cannot render managed database topology'
+        if ! printf '%s' "$rendered" | node "$ROOT_DIR/scripts/database-endpoints.cjs" override > "$endpoint_override.tmp.$$"; then
+            rm -f "$endpoint_override.tmp.$$"
+            fail 'Cannot generate external endpoint topology'
+        fi
+        chmod 600 "$endpoint_override.tmp.$$"
+        mv "$endpoint_override.tmp.$$" "$endpoint_override"
+    fi
 }
 
 migrate_legacy_image_volume() {
-    local container_name="$1"
-    local destination="$2"
-    local volume_key="$3"
+    local container_name="$1" destination="$2" volume_key="$3"
     local project_name="${COMPOSE_PROJECT_NAME:-stackarr}"
-    local target_volume="${project_name}_${volume_key}"
-    local migration_image="${STACKARR_IMAGE:-polyphonic/stackarr:alpha}"
-    local mount_info source_volume was_running cleanup_target_on_failure=false
-
-    mount_info="$(
-        docker inspect \
-            --format "{{range .Mounts}}{{if eq .Destination \"$destination\"}}{{printf \"%s|%s\" .Type .Name}}{{end}}{{end}}" \
-            "$container_name" 2>/dev/null || true
-    )"
+    local target_volume="${project_name}_${volume_key}" mount_info source_volume was_running
+    local helper_image target_created=false
+    mount_info="$(docker inspect --format "{{range .Mounts}}{{if eq .Destination \"$destination\"}}{{printf \"%s|%s\" .Type .Name}}{{end}}{{end}}" "$container_name" 2>/dev/null || true)"
     [[ "$mount_info" == volume\|* ]] || return 0
-
     source_volume="${mount_info#volume|}"
     [[ -n "$source_volume" && "$source_volume" != "$target_volume" ]] || return 0
-    case "$source_volume$target_volume" in
-        *[!A-Za-z0-9_.-]*)
-            warn "Refusing to migrate an invalid Docker volume name for $container_name"
-            return 1
-            ;;
-    esac
-
+    if [[ ! "$project_name" =~ ^[a-zA-Z0-9_-]{1,64}$ || ! "$source_volume" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ || ! "$target_volume" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]]; then
+        fail "Automatic legacy volume migration HOLD: invalid volume or project identity"
+    fi
+    # Check the exact source container and both volumes before creating or stopping.
+    [[ "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$container_name" 2>/dev/null)" == "$project_name" ]] || fail "Automatic legacy volume migration HOLD: source project mismatch"
+    docker volume inspect "$source_volume" >/dev/null 2>&1 || fail "Automatic legacy volume migration HOLD: source volume missing"
+    helper_image="$(COMPOSE_PROJECT_NAME="$project_name" node "$ROOT_DIR/scripts/legacy-volume-helper.cjs")" || fail "Automatic legacy volume migration HOLD: immutable installed helper unavailable or unapproved"
+    [[ "$helper_image" =~ ^sha256:[a-f0-9]{64}$ ]] || fail "Automatic legacy volume migration HOLD: invalid helper image ID"
     if docker volume inspect "$target_volume" >/dev/null 2>&1; then
-        if ! docker run --rm --user 0:0 --entrypoint sh \
-            -v "$target_volume:/target:ro" "$migration_image" \
+        if ! docker run --pull never --rm --user 0:0 --entrypoint sh -v "$target_volume:/target:ro" "$helper_image" \
             -c 'test -z "$(find /target -mindepth 1 -maxdepth 1 -print -quit)"'; then
-            if docker run --rm --user 0:0 --entrypoint sh \
-                -v "$source_volume:/source:ro" -v "$target_volume:/target:ro" "$migration_image" \
+            if docker run --pull never --rm --user 0:0 --entrypoint sh -v "$source_volume:/source:ro" -v "$target_volume:/target:ro" "$helper_image" \
                 -c 'diff -qr /source /target >/dev/null'; then
                 ok "Verified the existing $container_name migration in stable volume $target_volume"
                 return 0
@@ -2529,41 +2593,35 @@ migrate_legacy_image_volume() {
             warn "Refusing to overwrite non-empty Docker volume $target_volume"
             return 1
         fi
-        cleanup_target_on_failure=true
     else
-        docker volume create \
-            --label "com.docker.compose.project=$project_name" \
-            --label "com.docker.compose.volume=$volume_key" \
-            "$target_volume" >/dev/null || return 1
-        cleanup_target_on_failure=true
+        docker volume create --label "com.docker.compose.project=$project_name" \
+            --label "com.docker.compose.volume=$volume_key" "$target_volume" >/dev/null || return 1
+        target_created=true
     fi
-
-    was_running="$(docker inspect --format '{{.State.Running}}' "$container_name" 2>/dev/null || true)"
+    was_running="$(docker inspect --format '{{.State.Running}}' "$container_name" 2>/dev/null)" || return 1
     if [[ "$was_running" == true ]]; then
         if ! docker stop "$container_name" >/dev/null; then
-            [[ "$cleanup_target_on_failure" == true ]] && docker volume rm "$target_volume" >/dev/null 2>&1 || true
+            [[ "$target_created" == true ]] && docker volume rm "$target_volume" >/dev/null 2>&1 || true
             return 1
         fi
+    elif [[ "$was_running" != false ]]; then
+        warn "Cannot establish prior running state of $container_name"
+        return 1
     fi
-
-    if ! docker run --rm --user 0:0 --entrypoint sh \
-        -v "$source_volume:/source:ro" -v "$target_volume:/target" "$migration_image" \
+    if ! docker run --pull never --rm --user 0:0 --entrypoint sh -v "$source_volume:/source:ro" -v "$target_volume:/target" "$helper_image" \
         -c 'cp -a /source/. /target/'; then
-        [[ "$cleanup_target_on_failure" == true ]] && docker volume rm "$target_volume" >/dev/null 2>&1 || true
+        [[ "$target_created" == true ]] && docker volume rm "$target_volume" >/dev/null 2>&1 || true
         [[ "$was_running" == true ]] && docker start "$container_name" >/dev/null 2>&1 || true
         warn "Docker volume migration failed for $container_name; the original volume remains attached"
         return 1
     fi
-
-    if ! docker run --rm --user 0:0 --entrypoint sh \
-        -v "$source_volume:/source:ro" -v "$target_volume:/target:ro" "$migration_image" \
+    if ! docker run --pull never --rm --user 0:0 --entrypoint sh -v "$source_volume:/source:ro" -v "$target_volume:/target:ro" "$helper_image" \
         -c 'diff -qr /source /target >/dev/null'; then
-        [[ "$cleanup_target_on_failure" == true ]] && docker volume rm "$target_volume" >/dev/null 2>&1 || true
+        [[ "$target_created" == true ]] && docker volume rm "$target_volume" >/dev/null 2>&1 || true
         [[ "$was_running" == true ]] && docker start "$container_name" >/dev/null 2>&1 || true
         warn "Docker volume verification failed for $container_name; the original volume remains attached"
         return 1
     fi
-
     ok "Migrated $container_name $destination data to stable volume $target_volume"
     warn "Original volume $source_volume was retained for review and is safe to remove only after $container_name is healthy"
 }
@@ -2601,6 +2659,10 @@ stackarr_compose() {
     if [[ -n "${STACKARR_STORAGE_POLICY:-}" ]]; then
         storage_args=(-f "$project_dir/storage-override.json")
     fi
+    if [[ "${POSTGRES_DEPLOYMENT_MODE:-managed}" != managed || "${REDIS_DEPLOYMENT_MODE:-managed}" != managed || "${YOUTARR_DATABASE_DEPLOYMENT_MODE:-managed}" != managed ]]; then
+        storage_args+=(-f "$project_dir/database-endpoints-override.yml")
+    fi
+
 
     # Controller replacement must retain private sockets. Database bootstrap
     # stays independent of the workload model and provider provisioning.
@@ -2667,6 +2729,43 @@ stackarr_compose() {
         -f "$compose_file" \
         ${storage_args[@]+"${storage_args[@]}"} \
         "$@"
+}
+
+prepare_fileflows_mounts() {
+    # Media must already exist; never seed an empty library at a missing mount.
+    stackarr_storage_guard
+    if flag_enabled "${FILEFLOWS_POSTGRES_ENABLED:-false}"; then
+        [[ "${POSTGRES_DEPLOYMENT_MODE:-managed}" == managed ]] || fail 'FileFlows PostgreSQL provisioning requires the Stackarr-managed database'
+        database_mode_is_postgres || fail 'FileFlows managed PostgreSQL requires Stackarr PostgreSQL mode'
+        [[ -n "${FILEFLOWS_POSTGRES_PASSWORD:-}" ]] || fail 'Set a dedicated FileFlows PostgreSQL password'
+    fi
+    if ! stackarr_runtime_is_container; then
+        [[ -d "$MEDIA_ROOT/Movies" && -d "$MEDIA_ROOT/TV Shows" ]] ||
+            fail 'FileFlows requires existing Movies and TV Shows directories under MEDIA_ROOT'
+    fi
+    local dir
+    for dir in "$CONFIG_ROOT/fileflows" "$CONFIG_ROOT/fileflows/data" "$CONFIG_ROOT/fileflows/logs" "$CONFIG_ROOT/fileflows/common"; do
+        [[ ! -L "$dir" ]] || fail 'Unsafe FileFlows configuration symlink'
+        ensure_dir "$dir"
+    done
+    if stackarr_runtime_is_container; then
+        local image
+        image="$(docker inspect --format '{{.Image}}' "${STACKARR_CONTAINER_NAME:-stackarr}")" ||
+            fail 'Cannot identify the local Stackarr image for FileFlows scratch provisioning; apply on the host'
+        [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'Invalid local Stackarr image identity'
+        [[ "$APP_ROOT" == /* && "$APP_ROOT" != / && "$APP_ROOT" != *','* ]] || fail 'Unsafe FileFlows application root'
+        docker run --rm --pull never --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --user "$PUID:$PGID" --entrypoint /bin/sh \
+            --mount "type=bind,source=$APP_ROOT,target=/managed-root" "$image" -ec \
+            'test ! -L /managed-root/cache && test ! -L /managed-root/cache/fileflows && mkdir -p /managed-root/cache/fileflows' ||
+            fail 'Cannot provision FileFlows scratch directory on the host'
+    else
+        [[ ! -L "$APP_ROOT/cache" && ! -L "$APP_ROOT/cache/fileflows" ]] || fail 'Unsafe FileFlows scratch symlink'
+        ensure_dir "$APP_ROOT/cache/fileflows"
+    fi
+    if optional_service_enabled tdarr; then
+        warn 'Keep FileFlows and Tdarr on separate libraries; Stackarr does not configure either processor to share files.'
+    fi
 }
 
 ensure_dir() {

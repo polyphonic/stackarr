@@ -130,6 +130,10 @@ const serviceMetadata: Record<string, ServiceMetadata> = {
     displayName: 'Pulsarr',
     description: 'Plex watchlist monitor that sends movies and shows to the Arr stack.'
   },
+  fileflows: {
+    displayName: 'FileFlows',
+    description: 'Flow-based media processing and transcoding for selected movie and TV libraries.'
+  },
   tdarr: {
     displayName: 'Tdarr',
     description: 'Media transcoding and health checks with a managed, initially paused worker.'
@@ -409,6 +413,19 @@ export function servicesFromEnv(env: StackarrEnv, settings?: StackarrSettings): 
           'Pulsarr needs Plex plus Radarr or Sonarr.'
         ),
         notes: ['Plex watchlist automation and Arr routing managed by Pulsarr.']
+      }
+    ),
+    service(
+      'fileflows',
+      'media',
+      optionalMode(env.ENABLE_FILEFLOWS),
+      Number(env.FILEFLOWS_WEB_PORT ?? 19200),
+      settings,
+      {
+        notes: [
+          'Uses native SQLite unless you provision managed PostgreSQL and finish licensed database setup in FileFlows.',
+          'Add your own libraries and flows. Do not assign the same files to FileFlows and Tdarr.'
+        ]
       }
     ),
     service('tdarr', 'media', optionalMode(env.ENABLE_TDARR), Number(env.TDARR_WEB_PORT ?? 8265), settings, {

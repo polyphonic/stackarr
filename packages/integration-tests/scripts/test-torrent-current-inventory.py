@@ -43,9 +43,14 @@ class Handler(BaseHTTPRequestHandler):
             obj = {'totalRecords': len(rows), 'records': rows[(page - 1) * size:page * size]}
             if self.server.fixture.bad_pages and page > 1:
                 obj['totalRecords'] += 1
+            if key == 'history' and 'eventType' in query:
+                imports = [row for row in rows if row['eventType'] == 'downloadFolderImported']
+                obj = {'totalRecords': len(imports), 'records': imports[-1:]}
+                if self.server.fixture.bad_retry_probe:
+                    obj['totalRecords'] += 1
         else:
             obj = self.server.fixture.api[key]
-            if key == 'movie':
+            if key in ('movie', 'series'):
                 self.server.fixture.catalog_reads += 1
                 obj = json.loads(json.dumps(obj))
                 if self.server.fixture.change_statistics:
@@ -78,14 +83,17 @@ class CollectorTest(unittest.TestCase):
             p.mkdir(parents=True)
         for instance in ('radarr', 'sonarr'):
             (self.config / instance / 'config.xml').write_text('<Config><ApiKey>' + 'A' * 32 + '</ApiKey></Config>')
-        self.api = {'movie': [{'id': 7, 'path': '/movies/Film', 'movieFileId': 20}],
-                    'moviefile': [{'id': 20, 'movieId': 7, 'path': '/movies/Film/current.mkv'}]}
+        self.api: dict[str, list[dict[str, Any]]] = {
+            'movie': [{'id': 7, 'path': '/movies/Film', 'movieFileId': 20}],
+            'moviefile': [{'id': 20, 'movieId': 7, 'path': '/movies/Film/current.mkv'}],
+        }
         media_file = self.media / 'Movies/Film/current.mkv'
         media_file.parent.mkdir()
         media_file.write_bytes(b'media')
         self.history = []
         self.queue = []
         self.bad_pages = False
+        self.bad_retry_probe = False
         self.change_files = False
         self.file_reads = 0
         self.catalog_reads = 0
@@ -267,6 +275,65 @@ class CollectorTest(unittest.TestCase):
         self.imported(20, h)
         self.assertEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
         self.assertFalse(request.exists())
+
+    def sonarr_retry_fixture(self):
+        self.api = {'series': [{'id': 7, 'path': '/tv/Show'}], 'episode': [], 'episodefile': []}
+        request = self.archive / '_Pending/sonarr/7.json'
+        request.parent.mkdir(parents=True)
+        request.write_text(json.dumps({'schemaVersion': 1, 'instance': 'sonarr', 'arrItemId': '7'}))
+        hint = self.archive / '.retired/.sonarr-pending-retry.json'
+        cmd = [sys.executable, '-B', str(SCRIPT), '--archive-root', str(self.archive),
+               '--media-root', str(self.media), '--config-root', str(self.config), '--instance', 'sonarr',
+               '--url', self.url, '--enrich']
+
+        def run(*extra):
+            result = subprocess.run([*cmd, *extra], capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            return json.loads(result.stdout)
+
+        return request, hint, run
+
+    def test_pending_backoff_is_negative_and_does_not_extend_on_skipped_passes(self):
+        request, hint, run = self.sonarr_retry_fixture()
+        self.queue = [{'id': 9, 'seriesId': 7, 'status': 'downloading', 'sizeleft': 300}]
+        self.assertNotIn('deferred', run('--apply', '--pending'))
+        initial_hint = hint.read_bytes()
+        self.queue[0]['sizeleft'] = 200
+        self.assertEqual(run('--apply', '--pending'),
+                         {'scopes': 1, 'blocked': 1, 'deferred': 1, 'planned': 0, 'retired': 0})
+        self.assertEqual(self.catalog_reads, 1)
+        self.assertEqual(hint.read_bytes(), initial_hint)
+        self.assertTrue(request.exists())
+        self.assertNotIn('deferred', run('--pending'))  # preview bypasses the hint
+        self.assertNotIn('deferred', run('--apply', '--item-id', '7'))
+        self.assertEqual(self.catalog_reads, 3)
+
+    def test_pending_backoff_retries_after_pending_history_or_queue_changes(self):
+        request, _, run = self.sonarr_retry_fixture()
+        run('--apply', '--pending')
+        request.write_text(request.read_text() + ' ')
+        self.assertNotIn('deferred', run('--apply', '--pending'))
+        self.history.append({'id': 17, 'eventType': 'downloadFolderImported', 'seriesId': 9})
+        self.assertNotIn('deferred', run('--apply', '--pending'))
+        self.queue = [{'id': 2, 'seriesId': 7, 'status': 'downloading'}]
+        self.assertNotIn('deferred', run('--apply', '--pending'))
+        self.queue[0]['status'] = 'completed'
+        self.assertNotIn('deferred', run('--apply', '--pending'))
+        self.assertEqual(self.catalog_reads, 5)
+
+    def test_pending_backoff_ignores_expired_corrupt_and_inconclusive_hints(self):
+        _, hint, run = self.sonarr_retry_fixture()
+        run('--apply', '--pending')
+        stale = json.loads(hint.read_text())
+        stale['at'] -= 901
+        hint.write_text(json.dumps(stale))
+        self.assertNotIn('deferred', run('--apply', '--pending'))
+        hint.write_text('invalid json')
+        self.assertNotIn('deferred', run('--apply', '--pending'))
+        self.bad_retry_probe = True
+        self.assertNotIn('deferred', run('--apply', '--pending'))
+        self.assertFalse(hint.exists())
+        self.assertEqual(self.catalog_reads, 4)
 
 if __name__ == '__main__':
     unittest.main()

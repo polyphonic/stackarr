@@ -210,7 +210,7 @@ test('actual updater decision retains local aliases without calling a worker', (
     ['polyphonic/stackarr:alpha', 'worker']
   ]) {
     const result = spawnSync('bash', [], {
-      input: `set -eu\nwarn() { :; }\nstart_app_update_worker() { printf worker; }\n${local}\n${app}\nSTACKARR_IMAGE=${image}\nupdate_stackarr_app\n`,
+      input: `set -eu\nwarn() { :; }\ncheck_image_compatibility() { [[ "$1" == stackarr ]]; }\nstart_app_update_worker() { printf worker; }\n${local}\n${app}\nSTACKARR_IMAGE=${image}\nupdate_stackarr_app\n`,
       encoding: 'utf8'
     });
     assert.equal(result.status, 0, result.stderr);

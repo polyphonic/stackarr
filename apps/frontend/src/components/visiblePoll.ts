@@ -24,7 +24,8 @@ export function visiblePoll(read: (signal: AbortSignal) => Promise<void>, delay:
 
   function visibilityChanged() {
     window.clearTimeout(timer);
-    if (!document.hidden) void refresh();
+    if (document.hidden) pending?.abort();
+    else void refresh();
   }
 
   document.addEventListener('visibilitychange', visibilityChanged);

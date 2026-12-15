@@ -61,6 +61,18 @@ case "$cmd" in
         ensure_docker_runtime
         exec docker exec "${STACKARR_CONTAINER_NAME:-stackarr}" node packages/mcp/dist/index.js telemetry "$@"
         ;;
+    instances)
+        shift || true
+        load_env
+        export STACKARR_DATABASE_FILE="${STACKARR_DATABASE_FILE:-$CONFIG_ROOT/stackarr.db}"
+        export STACKARR_REPO_ROOT="$REPO_ROOT"
+        export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--disable-warning=ExperimentalWarning"
+        if [[ -f "/.dockerenv" || -f "/run/.containerenv" ]]; then
+            exec node "$mcp_entrypoint" instances "$@"
+        fi
+        ensure_docker_runtime
+        exec docker exec -i "${STACKARR_CONTAINER_NAME:-stackarr}" node packages/mcp/dist/index.js instances "$@"
+        ;;
     agregarr)
         shift || true
         load_env
@@ -118,6 +130,10 @@ case "$cmd" in
         shift || true
         exec "$ROOT_DIR/scripts/youtarr.sh" "$@"
         ;;
+    fileflows)
+        shift
+        exec "$ROOT_DIR/scripts/fileflows.sh" "$@"
+        ;;
     tdarr)
         shift || true
         exec "$ROOT_DIR/scripts/tdarr.sh" "$@"
@@ -171,6 +187,8 @@ case "$cmd" in
         load_env
         case "${PRIVACY_PROVIDER:-off}" in
             warp)
+                source "$ROOT_DIR/lib/privacy.sh"
+                if privacy_check_managed_warp; then exit 0; fi
                 export CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID STATE_ROOT COMPOSE_PROJECT_NAME
                 exec python3 -IB "$ROOT_DIR/scripts/privacy_cloudflare.py" check
                 ;;
@@ -224,7 +242,7 @@ case "$cmd" in
                 exec "$ROOT_DIR/scripts/restore.sh" "$@"
                 ;;
             *)
-                fail "Usage: stackarr backup install|uninstall|permissions|run|postgres status|test|run|run-due|export --output PATH|restore <archive>"
+                fail "Usage: stackarr backup install|uninstall|permissions|run|postgres status|test|run|run-due|list|export --output PATH|restore <archive>"
                 ;;
         esac
         ;;
@@ -344,6 +362,7 @@ Stackarr commands:
   stackarr storage status|check|prepare|protect|install|stop|down|migrate|monitor
   stackarr telemetry status|preview|enable|disable|send
   stackarr agregarr overview|collection|home-order|sync|sync-group|ensure-preset|update-group|job
+  stackarr instances catalog|list|create|rename|remove|connections|connect|disconnect  (draft metadata only)
   stackarr naming apply|prestart
   stackarr downloads apply
   stackarr security apply
@@ -352,6 +371,7 @@ Stackarr commands:
   stackarr romm status|url|open|enable|disable|metadata apply
   stackarr questarr status|url|open|enable|disable|apply|configure
   stackarr youtarr status|url|open|enable|disable|apply
+  stackarr fileflows status|url|open|enable|disable|apply|presets
   stackarr tdarr status|url|open|enable|disable|apply|configure
   stackarr service apply <compose-service> [compose-service...]
   stackarr requests apply|clear
@@ -359,11 +379,11 @@ Stackarr commands:
   stackarr plex-check
   stackarr portless apply|install|status|uninstall
   stackarr cloudflare install|start|stop|status|delete|uninstall
-  stackarr privacy check  (check saved provider settings without applying them)
+  stackarr privacy check  (check the installed route or saved provider settings without applying changes)
   stackarr warp start  (standalone VPN, existing device only)
   stackarr startup install|uninstall
-  stackarr backup install|uninstall|permissions|run|postgres status|test|run|run-due|export --output PATH
-  stackarr postgres-backup status|test|run|run-due|export --output PATH
+  stackarr backup install|uninstall|permissions|run|postgres status|test|run [--no-prune]|run-due|list|export --output PATH [--previous | --generation UUID]
+  stackarr postgres-backup status|test|run [--no-prune]|run-due|list|export --output PATH [--previous | --generation UUID]
   stackarr backup restore <archive>
   stackarr mcp serve
   stackarr mcp serve-http

@@ -117,6 +117,62 @@ const serviceGroups: Record<string, GroupDefinition[]> = {
       envPassword('stackarrPostgresPassword', 'Database Password', 'STACKARR_POSTGRES_PASSWORD'),
       envPassword('stackarrDatabaseUrl', 'Database URL', 'STACKARR_DATABASE_URL')
     ]),
+    group(
+      'Advanced · External database endpoints',
+      [
+        envSelect(
+          'postgresDeploymentMode',
+          'PostgreSQL source',
+          'POSTGRES_DEPLOYMENT_MODE',
+          ['managed', 'external'],
+          'Managed uses the unified TimescaleDB container. External changes connection endpoints only; migrate data and provision roles separately.'
+        ),
+        envText('postgresHost', 'PostgreSQL host (from containers)', 'POSTGRES_HOST'),
+        envNumber('postgresPort', 'PostgreSQL port', 'POSTGRES_PORT'),
+        envSelect(
+          'redisDeploymentMode',
+          'Redis source',
+          'REDIS_DEPLOYMENT_MODE',
+          ['managed', 'external'],
+          'External Redis currently supports unauthenticated connections only.'
+        ),
+        envText('redisHost', 'Redis host (from containers)', 'REDIS_HOST'),
+        envNumber('redisPort', 'Redis port', 'REDIS_PORT'),
+        envSelect(
+          'mariadbDatabaseDeploymentMode',
+          'Youtarr MariaDB database source',
+          'YOUTARR_DATABASE_DEPLOYMENT_MODE',
+          ['managed', 'external']
+        ),
+        envText('mariadbDatabaseHost', 'MariaDB database host (from containers)', 'YOUTARR_DB_HOST'),
+        envNumber('mariadbDatabasePort', 'MariaDB database port', 'YOUTARR_DB_PORT'),
+        envPassword('tracearrDatabaseUrl', 'Tracearr PostgreSQL URL', 'TRACEARR_DATABASE_URL'),
+        ...[
+          'SEERR',
+          'BOOKORBIT',
+          'PULSARR',
+          'CLEANUPARR',
+          'BAZARR',
+          'PROWLARR',
+          'RADARR',
+          'RADARR4K',
+          'SONARR',
+          'SONARR4K',
+          'LIDARR',
+          'TRACEARR'
+        ].flatMap((prefix) => [
+          envText(`${prefix.toLowerCase()}PgUser`, `${prefix} database user`, `${prefix}_POSTGRES_USER`),
+          envPassword(`${prefix.toLowerCase()}PgPassword`, `${prefix} database password`, `${prefix}_POSTGRES_PASSWORD`)
+        ]),
+        envText('rommDbUser', 'RomM database user', 'ROMM_DB_USER'),
+        envPassword('rommDbPassword', 'RomM database password', 'ROMM_DB_PASSWORD'),
+        envText('immichDbUser', 'Immich database user', 'IMMICH_DB_USERNAME'),
+        envPassword('immichDbPassword', 'Immich database password', 'IMMICH_DB_PASSWORD'),
+        envText('youtarrDbUser', 'Youtarr database user', 'YOUTARR_DB_USER'),
+        envPassword('youtarrDbPassword', 'Youtarr database password', 'YOUTARR_DB_PASSWORD')
+      ],
+      'Advanced connection routing, not database file location. Use a host reachable from Docker containers; localhost is not the host.'
+    ),
     group('Browser Links', [
       settingsSelect(
         'serviceUrlMode',
@@ -657,6 +713,34 @@ const serviceGroups: Record<string, GroupDefinition[]> = {
       envPassword('pulsarrPostgresPassword', 'Database Password', 'PULSARR_POSTGRES_PASSWORD')
     ])
   ],
+  fileflows: [
+    group(
+      'FileFlows',
+      [
+        envCheckbox('enableFileFlows', 'Enable FileFlows', 'ENABLE_FILEFLOWS'),
+        envNumber('fileFlowsWebPort', 'Loopback Web Port', 'FILEFLOWS_WEB_PORT'),
+        envText('fileFlowsImage', 'Docker Image', 'FILEFLOWS_IMAGE'),
+        envPassword(
+          'fileFlowsApiToken',
+          'Optional Licensed API Token',
+          'FILEFLOWS_API_TOKEN',
+          'From FileFlows → Config → API. Not needed for browser access.'
+        ),
+        envCheckbox(
+          'fileFlowsPostgresEnabled',
+          'Provision PostgreSQL for Licensed FileFlows',
+          'FILEFLOWS_POSTGRES_ENABLED'
+        ),
+        envPassword(
+          'fileFlowsPostgresPassword',
+          'FileFlows PostgreSQL Password',
+          'FILEFLOWS_POSTGRES_PASSWORD',
+          'Set a dedicated password, then select PostgreSQL in the FileFlows web console using database:5432, database fileflows and user fileflows.'
+        )
+      ],
+      'Add libraries in FileFlows at /data/Movies or /data/TV Shows. Use separate libraries if Tdarr is also processing files.'
+    )
+  ],
   tdarr: [
     group('Tdarr', [
       envCheckbox('enableTdarr', 'Enable Tdarr', 'ENABLE_TDARR'),
@@ -1012,7 +1096,9 @@ export function updateServiceConfigAction(input: {
 
   const currentEnv = readEnv();
   if (Object.keys(envPatch).length > 0) {
-    const credentialValidationError = validateCredentialPatch(envPatch, currentEnv);
+    const credentialValidationError =
+      validateCredentialPatch(envPatch, currentEnv) ??
+      (summary.name === 'fileflows' ? validateFileFlowsDatabaseConfig({ ...currentEnv, ...envPatch }) : undefined);
     if (credentialValidationError) {
       return {
         service: input.service,
@@ -1060,6 +1146,15 @@ export function updateServiceConfigAction(input: {
     accepted: true,
     config: buildModel(findService(summary.name) ?? summary)
   };
+}
+
+function validateFileFlowsDatabaseConfig(env: StackarrEnv) {
+  if (env.ENABLE_FILEFLOWS !== 'true' || env.FILEFLOWS_POSTGRES_ENABLED !== 'true') return;
+  if ((env.POSTGRES_DEPLOYMENT_MODE || 'managed') !== 'managed')
+    return 'FileFlows PostgreSQL provisioning requires Stackarr’s managed database.';
+  if (env.STACKARR_DATABASE_MODE !== 'postgres')
+    return 'FileFlows managed PostgreSQL requires Stackarr PostgreSQL mode.';
+  if (!env.FILEFLOWS_POSTGRES_PASSWORD?.trim()) return 'Set a dedicated FileFlows PostgreSQL password.';
 }
 
 function validateCredentialPatch(patch: StackarrEnv, current: StackarrEnv) {
@@ -1458,6 +1553,7 @@ function settingsPatchFromEnv(env: StackarrEnv): StackarrSettingsPatch {
     ['enableTidarr', 'ENABLE_TIDARR'],
     ['enableSeerr', 'ENABLE_SEERR'],
     ['enablePulsarr', 'ENABLE_PULSARR'],
+    ['enableFileFlows', 'ENABLE_FILEFLOWS'],
     ['enableTdarr', 'ENABLE_TDARR'],
     ['enableMaintainerr', 'ENABLE_MAINTAINERR'],
     ['enableTracearr', 'ENABLE_TRACEARR']

@@ -123,6 +123,39 @@ function parseDf(line) {
     throw new Error('Invalid host df');
   return { filesystem: m[1], mountPoint: m[5], totalKilobytes: +m[2], availableKilobytes: +m[3], usedPercent: +m[4] };
 }
+// Display only. Never reuse this index across the two independent snapshots,
+// and never grant write access from a disk inventory. Fall back for HFS and
+// any device that cannot be tied to the exact kernel mount and APFS UUID.
+function apfsInventory() {
+  const index = new Map();
+  if (process.platform !== 'darwin') return index;
+  const options = { timeout: 1500, maxBuffer: MAX_BYTES, stdio: ['pipe', 'pipe', 'ignore'] };
+  try {
+    const input = execFileSync('/usr/sbin/diskutil', ['list', '-plist'], options);
+    const data = JSON.parse(
+      execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '-'], { ...options, input, encoding: 'utf8' })
+    );
+    for (const container of data.AllDisksAndPartitions) {
+      if (container.Content !== 'Apple_APFS_Container') continue;
+      for (const v of container.APFSVolumes || []) {
+        if (
+          !absolute(v.MountPoint) ||
+          !/^disk\d+s\d+$/.test(v.DeviceIdentifier) ||
+          !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(v.VolumeUUID)
+        )
+          continue;
+        const key = JSON.stringify([`/dev/${v.DeviceIdentifier}`, v.MountPoint]);
+        index.set(
+          key,
+          index.has(key) ? null : { uuid: v.VolumeUUID, mountPoint: v.MountPoint, filesystem: 'apfs', readOnly: true }
+        );
+      }
+    }
+  } catch {
+    index.clear();
+  }
+  return index;
+}
 function snapshot(paths) {
   const rows = new Map();
   const existing = [];
@@ -172,6 +205,13 @@ function snapshot(paths) {
     .slice(1);
   if (output.length !== measured.length) throw new Error('Incomplete host df');
   const volumes = new Map();
+  const apfs = apfsInventory();
+  function inspect(usage) {
+    const value = apfs.get(JSON.stringify([usage.filesystem, usage.mountPoint]));
+    return value
+      ? policy.inspectVolume(usage.mountPoint, { probe: () => value })
+      : policy.inspectVolume(usage.mountPoint);
+  }
   for (let i = 0; i < existing.length; i++) {
     const item = existing[i];
     try {
@@ -181,7 +221,7 @@ function snapshot(paths) {
         continue;
       }
       const key = JSON.stringify([usage.filesystem, usage.mountPoint, item.dev]);
-      if (!volumes.has(key)) volumes.set(key, policy.inspectVolume(usage.mountPoint));
+      if (!volumes.has(key)) volumes.set(key, inspect(usage));
       const volume = volumes.get(key);
       if (volume.mountPoint !== usage.mountPoint || fs.statSync(volume.mountPoint).dev !== item.dev)
         throw new Error('Mount changed');
@@ -209,7 +249,7 @@ function snapshot(paths) {
         (item.realPath === item.anchor && !externalMountPresent(item.requested, usage.mountPoint))
       )
         continue;
-      const volume = policy.inspectVolume(usage.mountPoint);
+      const volume = inspect(usage);
       if (
         volume.mountPoint !== usage.mountPoint ||
         fs.statSync(volume.mountPoint).dev !== item.dev ||
@@ -317,40 +357,68 @@ function lockedReport(file, adapters) {
   atomic(ledgerFile, ledger);
   return { roots: found.roots, issues: found.issues, entries };
 }
-function runRequest(file, requestFile) {
+// A report can satisfy only requests that existed before its fresh discovery
+// and two identity snapshots began. Never serve a later request from this run.
+function capacityRequest(file, bridge, requestFile, expectedDigest, startedAt) {
   const name = path.basename(requestFile);
-  const bridge = path.join(path.dirname(file), 'storage-bridge');
   if (!/^[a-f0-9]{32}\.request$/.test(name) || path.dirname(requestFile) !== bridge)
     throw new Error('Invalid request path');
   const stat = fs.lstatSync(requestFile);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024) throw new Error('Invalid request');
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 || Math.floor(stat.mtimeMs) > startedAt)
+    throw new Error('Invalid request');
   const request = JSON.parse(fs.readFileSync(requestFile, 'utf8'));
   const nonce = name.slice(0, 32);
   if (
     request.nonce !== nonce ||
     request.operation !== 'capacity-report' ||
     Object.keys(request).sort().join(',') !== 'at,digest,nonce,operation' ||
-    request.digest !== hash(file) ||
+    request.digest !== expectedDigest ||
     !Number.isFinite(request.at) ||
-    request.at > Date.now() ||
-    Date.now() - request.at > 10000
+    request.at > startedAt ||
+    startedAt - request.at > 10000
   )
     throw new Error('Invalid request binding');
+  return { file: requestFile, nonce, at: request.at };
+}
+function runRequest(file, requestFile, makeReport = report) {
+  const bridge = path.join(path.dirname(file), 'storage-bridge');
+  const startedAt = Date.now();
+  const expectedDigest = hash(file);
+  // The primary request must be valid. Other malformed or later requests are
+  // left to the normal responder; they cannot acquire this proof by proximity.
+  const batch = [capacityRequest(file, bridge, requestFile, expectedDigest, startedAt)];
+  for (const name of fs.readdirSync(bridge).slice(0, 256)) {
+    if (batch.length >= 16) break;
+    if (!/^[a-f0-9]{32}\.request$/.test(name)) continue;
+    const candidate = path.join(bridge, name);
+    if (candidate === requestFile) continue;
+    try {
+      batch.push(capacityRequest(file, bridge, candidate, expectedDigest, startedAt));
+    } catch {
+      /* Not an equivalent pre-existing display request. */
+    }
+  }
   let data;
   try {
-    data = report(file);
+    data = makeReport(file);
   } catch {
-    /* Failure is explicitly unavailable, never a stale snapshot. */
+    /* Failure is unavailable to every joined request. */
   }
-  if (!fs.existsSync(requestFile) || hash(file) !== request.digest || Date.now() - request.at > 10000) return;
-  atomic(path.join(bridge, `${nonce}.response`), {
-    nonce,
-    digest: request.digest,
-    at: Date.now(),
-    ready: Boolean(data),
-    ...data
-  });
-  fs.rmSync(requestFile, { force: true });
+  for (const request of batch) {
+    try {
+      if (!fs.existsSync(request.file) || hash(file) !== expectedDigest || Date.now() - request.at > 10000) continue;
+      atomic(path.join(bridge, `${request.nonce}.response`), {
+        nonce: request.nonce,
+        digest: expectedDigest,
+        at: Date.now(),
+        ready: Boolean(data),
+        ...data
+      });
+      fs.rmSync(request.file, { force: true });
+    } catch {
+      /* One vanished/denied client must not block independent replies. */
+    }
+  }
 }
 module.exports = { report, snapshot, validateDiscovery, runRequest, readLedger, externalMountPresent };
 if (require.main === module) {

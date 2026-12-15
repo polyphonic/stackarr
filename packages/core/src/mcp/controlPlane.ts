@@ -1,3 +1,4 @@
+import { instanceOperations } from '../instanceOperations';
 import { getServices } from '../services';
 import { readSettings } from '../settings';
 import { stackarrToolCatalog } from './toolCatalog';
@@ -145,7 +146,11 @@ export function isToolEnabledForProfile(tool: ToolCatalogEntry, profile: McpProf
     return tool.risk === 'read';
   }
 
-  return tool.risk === 'read' || (appActionCategories.has(tool.category) && !adminOnlyTools.has(tool.name));
+  return (
+    tool.risk === 'read' ||
+    (appActionCategories.has(tool.category) && !adminOnlyTools.has(tool.name)) ||
+    instanceOperations.some((entry) => entry.mcp === tool.name && entry.risk === 'write')
+  );
 }
 
 export function getToolServiceRequirement(tool: ToolCatalogEntry): ServiceRequirement | undefined {
@@ -164,6 +169,7 @@ export function getToolServiceRequirement(tool: ToolCatalogEntry): ServiceRequir
     if (name.includes('_pulsarr_')) return { allOf: ['pulsarr'] };
     if (name.includes('_agregarr_')) return { allOf: ['agregarr'] };
     if (name.includes('_questarr_')) return { allOf: ['questarr'] };
+    if (name === 'stackarr_get_fileflows_status') return { allOf: ['fileflows'] };
     if (name.includes('_tdarr_')) return { allOf: ['tdarr'] };
     if (name.includes('_youtarr_')) return { allOf: ['youtarr'] };
     return { anyOf: nativeAppServices };

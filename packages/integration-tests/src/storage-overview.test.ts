@@ -140,7 +140,7 @@ test('disk page consumes the same shared volume component and real rendered mark
       return {
         getSystemStatus: () => ({}),
         readEnv: () => ({ ENABLE_BACKUP: 'false' }),
-        getStackMetrics: () => ({ disks }),
+        getConfiguredStackMetrics: async () => ({ disks }),
         readTasks: () => [],
         getBackupRecoveryKeyStatusAction: () => ({})
       };

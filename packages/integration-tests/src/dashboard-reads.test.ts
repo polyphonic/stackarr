@@ -73,6 +73,7 @@ test('polling waits for completion, pauses while hidden, and aborts on unmount',
     assert.equal(timers.size, 0);
     change(false);
     change(true);
+    assert.equal(reads[0]?.aborted, true);
     change(false);
     assert.equal(reads.length, 1);
     assert.equal(timers.size, 0);

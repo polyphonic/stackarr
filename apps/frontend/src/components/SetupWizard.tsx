@@ -89,6 +89,7 @@ type SetupState = {
   enableRecyclarr: boolean;
   enableFlaresolverr: boolean;
   enableTidarr: boolean;
+  enableFileFlows: boolean;
   enableTdarr: boolean;
   enableMaintainerr: boolean;
   enableCleanuparr: boolean;
@@ -156,6 +157,7 @@ const defaults: SetupState = {
   enableRecyclarr: true,
   enableFlaresolverr: true,
   enableTidarr: true,
+  enableFileFlows: false,
   enableTdarr: false,
   enableMaintainerr: false,
   enableCleanuparr: false,
@@ -292,6 +294,7 @@ export function SetupWizard({ initialDefaults = {} }: { initialDefaults?: Partia
       ENABLE_RECYCLARR: String(videoAutomationEnabled && state.enableRecyclarr),
       ENABLE_FLARESOLVERR: String(arrEnabled && state.enableFlaresolverr),
       ENABLE_TIDARR: String(state.enableTidarr),
+      ENABLE_FILEFLOWS: String(state.enableFileFlows),
       ENABLE_TDARR: String(state.enableTdarr),
       ENABLE_MAINTAINERR: String(effectiveEnableMaintainerr),
       ENABLE_CLEANUPARR: String(effectiveEnableCleanuparr),
@@ -1354,6 +1357,12 @@ export function SetupWizard({ initialDefaults = {} }: { initialDefaults?: Partia
               label="Tidarr"
               description="Tidal helper for music workflows that need it."
               onChange={(value) => update('enableTidarr', value)}
+            />
+            <ServiceChoice
+              checked={state.enableFileFlows}
+              label="FileFlows Media Processing"
+              description="Create your own flows for movies and TV. Do not process the same library with both FileFlows and Tdarr."
+              onChange={(value) => update('enableFileFlows', value)}
             />
             <ServiceChoice
               checked={state.enableTdarr}

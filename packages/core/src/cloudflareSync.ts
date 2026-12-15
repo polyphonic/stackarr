@@ -309,6 +309,7 @@ function serviceFromTarget(target: string, env: StackarrEnv) {
     const ports = new Map([
       [env.STACKARR_WEB_PORT || '7777', 'stackarr'],
       [env.PULSARR_PORT || '3003', 'pulsarr'],
+      [env.FILEFLOWS_WEB_PORT || '19200', 'fileflows'],
       [env.TDARR_WEB_PORT || '8265', 'tdarr'],
       [env.MAINTAINERR_PORT || '6246', 'maintainerr'],
       [env.TRACEARR_PORT || '3000', 'tracearr'],

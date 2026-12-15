@@ -1797,11 +1797,11 @@ if existing is None:
 
 changed = False
 payload = dict(existing)
-if payload.get("appProfileId") != app_profile_id:
-    payload["appProfileId"] = app_profile_id
-    changed = True
-if sorted(payload.get("tags") or []) != desired_tags:
-    payload["tags"] = desired_tags
+# An existing profile can be manual-only. Only add the proxy tags required
+# for connectivity; preserve the profile, enablement and user-defined tags.
+existing_tags = payload.get("tags") or []
+if any(tag not in existing_tags for tag in desired_tags):
+    payload["tags"] = sorted(set(existing_tags) | set(desired_tags))
     changed = True
 print("update" if changed else "unchanged")
 print(payload.get("id", ""))
@@ -1910,14 +1910,49 @@ ensure_prowlarr_application() {
     local api_key="$5"
     local name="$6"
     local payload="$7"
-    local existing_id=""
+    local current result action update_payload
 
-    existing_id="$(json_id_by_name "$list_url" "$api_key" "$name" || true)"
-    if [[ -n "$existing_id" ]]; then
-        api_put_json "$label" "$update_base_url/$existing_id" "$api_key" "$payload" || true
-    else
-        api_post_json "$label" "$create_url" "$api_key" "$payload" || true
+    if ! current="$(curl -fsS "$list_url" -H "X-Api-Key: $api_key" 2>/dev/null)" ||
+       ! result="$(printf '%s\n%s\n' "$current" "$payload" | python3 -c '
+import json, sys
+
+data = sys.stdin.read().lstrip()
+apps, end = json.JSONDecoder().raw_decode(data)
+desired = json.loads(data[end:])
+if not isinstance(apps, list) or any(not isinstance(app, dict) for app in apps):
+    sys.exit(1)
+matches = [app for app in apps if app.get("name") == sys.argv[1]]
+if not matches:
+    print("create")
+    sys.exit(0)
+if len(matches) != 1:
+    sys.exit(1)
+app, = matches
+if type(app.get("id")) is not int or app["id"] < 1 or app.get("implementation") != desired["implementation"]:
+    sys.exit(1)
+before = json.dumps(app)
+for field in desired["fields"]:
+    if field["name"] not in {"apiKey", "baseUrl", "prowlarrUrl"}:
+        continue
+    match = [current for current in app["fields"] if current.get("name") == field["name"]]
+    if len(match) != 1:
+        sys.exit(1)
+    match[0]["value"] = field["value"]
+print(app["id"] if before != json.dumps(app) else "unchanged")
+print(json.dumps(app, separators=(",", ":")))
+' "$name" 2>/dev/null)"; then
+        warn "$label skipped because the existing application could not be checked safely"
+        return 1
     fi
+    action="${result%%$'\n'*}"
+    case "$action" in
+        create) api_post_json "$label" "$create_url" "$api_key" "$payload" || true ;;
+        unchanged) warn "$label already configured" ;;
+        *)
+            update_payload="${result#*$'\n'}"
+            api_put_json "$label" "$update_base_url/$action" "$api_key" "$update_payload" || true
+            ;;
+    esac
 }
 
 delete_named_service() {

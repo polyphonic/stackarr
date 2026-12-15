@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       publish_tag:
-        description: 'Recover image publication for the existing current-version release tag'
+        description: "Recover image publication for the existing current-version release tag"
         type: string
-        default: ''
+        default: ""
       publish_revision:
-        description: 'Full commit SHA of that release tag, required with publish_tag'
+        description: "Full commit SHA of that release tag, required with publish_tag"
         type: string
-        default: ''
+        default: ""
 
 permissions:
   contents: write

@@ -23,6 +23,7 @@ const appNav: NavGroup[] = [
     items: [
       { href: '/', label: 'Home', icon: icons.dashboard },
       { href: '/stack/services', label: 'Apps', icon: icons.stack },
+      { href: '/instances', label: 'Draft Instances', icon: icons.stack },
       { href: '/activity/queue', label: 'Activity', icon: icons.activity },
       { href: '/containers', label: 'Containers', icon: icons.containers },
       { href: '/agent', label: 'Agents', icon: icons.manage },

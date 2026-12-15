@@ -32,7 +32,7 @@ test('generic config route omits host WARP keys both on read and before write', 
   const route = readFileSync(path.join(root, 'apps/frontend/src/app/api/v1/config/stackarr/route.ts'), 'utf8');
   assert.match(route, /config: omitHostManagedWarpConfig\(redactEnv\(env\)\)/);
   assert.match(route, /const requested = omitHostManagedWarpConfig\(config as StackarrEnv\)/);
-  assert.match(route, /writeEnvConfig\(withGeneratedOptionalSecrets\(requested\)\)/);
+  assert.match(route, /writeEnvConfig\(withGeneratedOptionalSecrets\(requested, currentEnv\)\)/);
 });
 
 test('Connect exposes managed privacy independently of retained-device configuration', () => {

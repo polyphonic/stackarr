@@ -161,6 +161,16 @@ test('real Compose rendering retains config and removes only pipeline aliases', 
         app
       );
     }
+    const fileflowsLibraries = result.services.fileflows.volumes.filter((m: { target: string }) =>
+      m.target.startsWith('/data')
+    );
+    assert.deepEqual(
+      Object.fromEntries(fileflowsLibraries.map((m: { source: string; target: string }) => [m.target, m.source])),
+      {
+        '/data/Movies': `${env.MEDIA_ROOT.replaceAll('$', () => '$$')}/Movies`,
+        '/data/TV Shows': `${env.MEDIA_ROOT.replaceAll('$', () => '$$')}/TV Shows`
+      }
+    );
     const agregarrMedia = result.services.agregarr.volumes.filter((m: { target: string }) =>
       m.target.startsWith('/data')
     );

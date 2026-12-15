@@ -76,6 +76,7 @@ test('setup profile keeps Pulsarr user routing out of vanilla setup', () => {
   assert.equal(profile.defaults.enableRomm, false);
   assert.equal(profile.defaults.enableQuestarr, false);
   assert.equal(profile.defaults.enableYoutarr, false);
+  assert.equal(profile.defaults.enableFileFlows, false);
   assert.deepEqual(profile.defaults.maintainerrCleanupPresets, []);
   assert.equal(profile.defaults.backupRetentionCount, 52);
   assert.equal('pulsarrHdLiteUsers' in profile.defaults, false);
@@ -135,6 +136,14 @@ test('dry-run setup config carries shared credentials without personal Pulsarr r
   assert.match(result.plan.notes.join('\n'), /Tracearr uses the shared Postgres\/TimescaleDB/i);
   assert.match(result.plan.notes.join('\n'), /Immich is optional photo-library functionality/i);
   assert.match(result.plan.notes.join('\n'), /RomM is optional private game-library functionality/i);
+});
+
+test('dry-run setup offers FileFlows independently of Tdarr and does not preconfigure processing', async () => {
+  const result = await setupMediaServerAction({ dryRun: true, enabledServices: ['fileflows'] });
+  assert.equal(result.plan.config.ENABLE_FILEFLOWS, 'true');
+  assert.equal(result.plan.config.ENABLE_TDARR, 'false');
+  assert.equal(result.plan.config.FILEFLOWS_API_TOKEN, undefined);
+  assert.match(result.plan.notes.join('\n'), /FileFlows is optional and ships with no libraries or flows/);
 });
 
 test('dry-run setup wires Cleanuparr as an optional download security service', async () => {
@@ -674,7 +683,7 @@ test('configure script bootstraps Pulsarr but does not create personal router ru
     compose,
     /DATABASE_URL: \$\{TRACEARR_DATABASE_URL:-postgres:\/\/tracearr:stackarr@database:5432\/tracearr\}/
   );
-  assert.match(compose, /REDIS_URL: redis:\/\/redis:6379/);
+  assert.match(compose, /REDIS_URL: \$\{TRACEARR_REDIS_URL:-redis:\/\/redis:6379\}/);
   assert.match(compose, /container_name: redis/);
   assert.match(compose, /image: \$\{REDIS_IMAGE:-redis:8\.8\.0-alpine\}/);
   assert.doesNotMatch(compose, /container_name: database-init/);
@@ -704,8 +713,8 @@ test('configure script bootstraps Pulsarr but does not create personal router ru
   assert.match(compose, /\$\{IMMICH_UPLOAD_LOCATION:-\.\/\.stackarr\/media\/Pictures\}:\/data/);
   assert.match(compose, /\$\{IMMICH_EXTERNAL_LIBRARY_LOCATION:-immich-external\}:\/external:ro/);
   assert.match(compose, /^  immich-external:$/m);
-  assert.match(compose, /DB_HOSTNAME: database/);
-  assert.match(compose, /REDIS_HOSTNAME: redis/);
+  assert.match(compose, /DB_HOSTNAME: \$\{IMMICH_DB_HOSTNAME:-database\}/);
+  assert.match(compose, /REDIS_HOSTNAME: \$\{IMMICH_REDIS_HOST:-redis\}/);
   assert.doesNotMatch(compose, /container_name: immich-postgres/);
   assert.doesNotMatch(compose, /container_name: immich-redis/);
   assert.match(compose, /ROMM_DB_DRIVER: \$\{ROMM_DB_DRIVER:-postgresql\}/);

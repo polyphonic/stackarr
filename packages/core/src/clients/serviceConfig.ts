@@ -16,6 +16,7 @@ const defaults: Record<string, number> = {
   lidarr: 8686,
   seerr: 5055,
   pulsarr: 3003,
+  fileflows: 19200,
   tdarr: 8266,
   maintainerr: 6246,
   cleanuparr: 11011,
@@ -44,6 +45,7 @@ const containerDefaults: Record<string, number> = {
   immich: 2283,
   romm: 8080,
   questarr: 5000,
+  fileflows: 5000,
   tdarr: 8266,
   youtarr: 3011
 };

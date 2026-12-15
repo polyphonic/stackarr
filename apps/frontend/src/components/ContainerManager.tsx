@@ -17,6 +17,7 @@ import { stackarrFetch } from './clientApi';
 import { icons } from './icons';
 import { ServiceLogo } from './ServiceLogo';
 import { Badge } from './ui';
+import { visiblePoll } from './visiblePoll';
 
 type TabKey = 'containers' | 'volumes' | 'images' | 'networks';
 type SelectedKeys = Partial<Record<TabKey, string>>;
@@ -64,14 +65,17 @@ export function ContainerManager({
   const activeImage = selectedItem(imageItems, selected.images, imageKey);
   const activeNetwork = selectedItem(networkItems, selected.networks, networkKey);
 
-  const refresh = useCallback(async (options: { silent?: boolean; full?: boolean } = {}) => {
+  const refresh = useCallback(async (options: { silent?: boolean; full?: boolean; signal?: AbortSignal } = {}) => {
     if (!options.silent) {
       setBusy('refresh');
     }
 
     const full = options.full === true;
-    const response = await stackarrFetch(full ? '/api/v1/containers' : '/api/v1/containers?scope=containers');
+    const response = await stackarrFetch(full ? '/api/v1/containers' : '/api/v1/containers?scope=containers', {
+      signal: options.signal
+    });
     const body = (await response.json().catch(() => null)) as DockerOverview | DockerContainerOverview | null;
+    if (options.signal?.aborted) return;
 
     if (!options.silent) {
       setBusy('');
@@ -100,18 +104,10 @@ export function ContainerManager({
       return undefined;
     }
 
-    const refreshWhenVisible = () => {
-      if (document.visibilityState === 'visible') void refresh({ silent: true });
-    };
-    const interval = window.setInterval(() => {
-      refreshWhenVisible();
-    }, Math.max(5, refreshIntervalSeconds) * 1000);
-    document.addEventListener('visibilitychange', refreshWhenVisible);
-
-    return () => {
-      window.clearInterval(interval);
-      document.removeEventListener('visibilitychange', refreshWhenVisible);
-    };
+    return visiblePoll(
+      (signal) => refresh({ silent: true, signal }),
+      () => Math.max(5, refreshIntervalSeconds) * 1000
+    );
   }, [data.dockerAvailable, refresh, refreshIntervalSeconds, tab]);
 
   useEffect(() => {

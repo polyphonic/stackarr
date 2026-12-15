@@ -298,7 +298,8 @@ function respond(file, check = checkHost, now = Date.now) {
         continue;
       }
     } catch (error) {
-      // Clients can remove a listed request or response before stat or cleanup.
+      // Clients remove their own request/response after consuming a proof.
+      // A listed entry may disappear before stat or expired-entry cleanup.
       if (error.code === 'ENOENT') continue;
       throw error;
     }
@@ -405,6 +406,63 @@ async function checkGuestAttempt(file, timeout, now) {
     }
   }
 }
+// Request a host-checked identity for the exact existing archive ancestor.
+// Unlike a generic readiness proof, this detects an unmounted/replaced child
+// even when its enrolled media parent is invisible in the updater container.
+async function checkGuestArchive(file, requested, { timeout = 3500, attempts = 2, now = Date.now } = {}) {
+  const current = policy.readPolicy(file);
+  const record = current.roots
+    .filter((entry) => within(requested, entry.path))
+    .sort((a, b) => b.path.length - a.path.length)[0];
+  if (
+    !record ||
+    !path.isAbsolute(requested) ||
+    /[\0\r\n]/.test(requested) ||
+    requested.split('/').some((part) => part === '.' || part === '..')
+  )
+    throw new Error('Archive ancestor is not enrolled');
+  const dir = bridgeDir(file);
+  if (!fs.existsSync(dir) || fs.lstatSync(dir).isSymbolicLink()) throw new Error('Host storage bridge unavailable');
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const nonce = crypto.randomBytes(16).toString('hex');
+    const hash = digest(file);
+    const at = now();
+    const request = path.join(dir, `${nonce}.request`);
+    const response = path.join(dir, `${nonce}.response`);
+    atomic(request, { nonce, digest: hash, at, operation: 'usage', path: requested });
+    try {
+      while (now() - at < timeout) {
+        if (fs.existsSync(response)) {
+          const stat = fs.lstatSync(response);
+          if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4096) throw new Error('Invalid archive proof');
+          const reply = JSON.parse(fs.readFileSync(response, 'utf8'));
+          const usage = reply.usage;
+          const expected = path.join(record.realPath, path.relative(record.path, requested));
+          if (
+            reply.nonce !== nonce ||
+            reply.digest !== hash ||
+            digest(file) !== hash ||
+            reply.ready !== true ||
+            !Number.isFinite(reply.at) ||
+            reply.at < at ||
+            reply.at > now() ||
+            now() - reply.at > 10000 ||
+            usage?.requestedPath !== requested ||
+            usage.realPath !== expected ||
+            usage.mountPoint !== record.mountPoint ||
+            usage.volumeId !== record.uuid
+          )
+            throw new Error('Host archive identity denied or invalid');
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    } finally {
+      for (const entry of [request, response]) fs.rmSync(entry, { force: true });
+    }
+  }
+  throw new Error('Host archive proof absent or unavailable');
+}
 async function checkGuest(file, { timeout = 8000, attempts = 2, now = Date.now } = {}) {
   // Host pressure may delay one response. Each attempt has a fresh nonce and
   // must pass all existing policy/digest/freshness checks. Denials fail closed.
@@ -415,9 +473,10 @@ async function checkGuest(file, { timeout = 8000, attempts = 2, now = Date.now }
     code: 'STORAGE_PROOF_ABSENT'
   });
 }
-function composeOverride(file, source, rendered) {
+function composeOverride(file, source, rendered, profileArgs) {
   const text = fs.readFileSync(source, 'utf8').split(/^volumes:\s*$/m)[0];
   const services = {};
+  // Guarded workloads must never restart ahead of the host's storage proof.
   for (const match of text.matchAll(/^  ([a-z][a-z0-9-]*):\s*$/gm)) services[match[1]] = { restart: 'no' };
   if (!services.stackarr || !services['app-updater']) throw new Error('Unrecognized Compose service layout');
   if (rendered) {
@@ -440,36 +499,108 @@ function composeOverride(file, source, rendered) {
       { type: 'bind', source: bridgePath, target: bridgePath, bind: { create_host_path: false } }
     ];
   }
+  // The storage render deliberately covers every profile. Keep the selected
+  // subset in the same atomic file, never in container labels or a second list.
+  if (profileArgs !== undefined) {
+    const args = profileArgs.trim().split('\n');
+    const selected = new Set();
+    for (let i = 0; i < args.length; i += 2) {
+      if (args[i] !== '--profile' || !/^[a-z0-9][a-z0-9_-]*$/.test(args[i + 1] || ''))
+        throw new Error('Invalid guarded Compose profiles');
+      selected.add(args[i + 1]);
+    }
+    const active = Object.entries(rendered.services)
+      .filter(([, service]) => !service.profiles?.length || service.profiles.some((name) => selected.has(name)))
+      .map(([name]) => name);
+    return { services, 'x-stackarr-login-services': active };
+  }
   return { services };
+}
+// Log only fixed failure categories: raw exception text may contain host paths or
+// subprocess stderr, while an unclassified failure must still stop the project.
+function hostFailureReason(error) {
+  const message = String(error?.message || '');
+  let reason = 'unclassified';
+  if (/Storage policy is unavailable/.test(message)) reason = 'policy-unavailable';
+  else if (/enrollment/.test(message)) reason = 'enrollment-invalid-or-unfinished';
+  else if (/migration/.test(message)) reason = 'migration-invalid-or-unfinished';
+  else if (/storage root symlink retargeted/.test(message)) reason = 'root-retargeted';
+  else if (/storage root volume identity changed or mount unavailable/.test(message))
+    reason = 'volume-identity-or-mount';
+  else if (/volume is read-only/.test(message)) reason = 'volume-read-only';
+  else if (/diskutil did not return/.test(message)) reason = 'diskutil-identity';
+  else if (/df did not return/.test(message)) reason = 'df-mount';
+  else if (/unsupported application-state filesystem/.test(message)) reason = 'unsupported-filesystem';
+  else if (/path does not belong to reported mount/.test(message)) reason = 'mount-mismatch';
+  else if (['ENOENT', 'EACCES', 'EPERM', 'ETIMEDOUT'].includes(error?.code)) reason = `io-${error.code.toLowerCase()}`;
+  const index = error?.storageRootIndex;
+  return Number.isSafeInteger(index) && index >= 0 && index < 10000 ? `${reason} root-index=${index}` : reason;
+}
+// A failed probe is not proof that a volume was removed. Keep refusing new
+// actions during the grace period, but do not stop healthy running services
+// unless a pinned identity mismatch or an explicit unsafe condition is proved.
+const TRANSIENT_GRACE_MS = 30000;
+function unsafeHostFailure(error) {
+  if (error?.storageFailureKind === 'unsafe') return true;
+  const message = String(error?.message || '');
+  return /storage root symlink retargeted|volume is read-only|unsupported application-state filesystem|path does not belong to reported mount|migration|enrollment|Storage policy is unavailable|invalid storage policy|Invalid enrollment marker|Invalid Compose project/.test(
+    message
+  );
+}
+function createWatchGuard(
+  project,
+  {
+    check = checkHost,
+    stop = stopNamedProject,
+    now = () => performance.now(),
+    log = console.error,
+    graceMs = TRANSIENT_GRACE_MS
+  } = {}
+) {
+  let firstFailure = null;
+  let lastFailure = null;
+  let stopped = false;
+  return function tick() {
+    try {
+      check();
+      firstFailure = null;
+      lastFailure = null;
+      stopped = false; // A manual recovery can rearm the guard.
+      return 'ready';
+    } catch (error) {
+      const reason = hostFailureReason(error);
+      if (firstFailure === null) firstFailure = now();
+      if (reason !== lastFailure) log(`Storage host check unavailable: ${reason}.`);
+      lastFailure = reason;
+      if (!unsafeHostFailure(error) && now() - firstFailure < graceMs) return 'grace';
+      if (stopped) return 'stopped';
+      try {
+        const count = stop(project);
+        log(
+          `Storage ${unsafeHostFailure(error) ? 'unsafe' : `unavailable for ${graceMs}ms`}: stopped ${count} managed containers (${reason}). Reconnect, check, then run stackarr up.`
+        );
+        stopped = true;
+      } catch {
+        log(`Storage ${reason}: Docker stop could not be confirmed; retrying.`);
+      }
+      return stopped ? 'stopped' : 'stop-unconfirmed';
+    }
+  };
 }
 async function watch(file) {
   const project = projectName(file); // Retain containment scope after policy/marker loss.
-  let stopped = false;
+  const tick = createWatchGuard(project, { check: () => checkHost(file) });
   let nextCapacityReconciliation = 0;
   for (;;) {
-    try {
-      checkHost(file);
-      // Never automatically restart after a disconnect or interrupted migration.
-    } catch {
-      try {
-        const count = stopNamedProject(project);
-        if (!stopped)
-          console.error(
-            `Storage unavailable: stopped ${count} managed containers. Reconnect, check, then run stackarr up.`
-          );
-        stopped = true;
-      } catch {
-        console.error('Storage unavailable; Docker stop could not be confirmed.');
-      }
-    }
+    tick(); // No automatic restart after a disconnect or interrupted migration.
     try {
       respond(file);
       if (!capacityWorker && Date.now() >= nextCapacityReconciliation) {
         startCapacityWorker(file, '--reconcile');
         nextCapacityReconciliation = Date.now() + 60000;
       }
-    } catch {
-      console.error('Storage responder unavailable.');
+    } catch (error) {
+      console.error(`Storage responder unavailable: ${hostFailureReason(error)}.`);
     }
     try {
       require('./storage-move.cjs').consume(file);
@@ -483,6 +614,7 @@ module.exports = {
   projectName,
   checkHost,
   checkGuest,
+  checkGuestArchive,
   prepare,
   protect,
   stopProject,
@@ -492,7 +624,10 @@ module.exports = {
   bridgeDir,
   usageForRoot,
   observe,
-  capacityFailure
+  capacityFailure,
+  hostFailureReason,
+  createWatchGuard,
+  TRANSIENT_GRACE_MS
 };
 if (require.main === module) {
   (async () => {
@@ -515,6 +650,7 @@ if (require.main === module) {
         await checkGuest(file);
       }
     } else if (command === 'guest-check') await checkGuest(file);
+    else if (command === 'guest-archive' && arg) await checkGuestArchive(file, arg);
     else if (command === 'prepare' && arg && process.argv[5] === '--yes') prepare(file, arg);
     else if (command === 'protect' && arg && process.argv[5] === '--yes') protect(file, arg);
     else if (command === 'observe' && arg && process.argv[5] === '--yes') observe(file, arg);
@@ -541,7 +677,11 @@ if (require.main === module) {
           'json'
         ])
       );
-      const result = JSON.stringify(composeOverride(file, arg, rendered), null, 2);
+      const result = JSON.stringify(
+        composeOverride(file, arg, rendered, process.env.STACKARR_GUARDED_PROFILES),
+        null,
+        2
+      );
       console.log(result);
     } else if (command === 'watch') await watch(file);
     else throw new Error('Invalid storage control command or missing --yes');

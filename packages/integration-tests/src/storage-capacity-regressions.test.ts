@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -26,6 +27,42 @@ async function fixtureRequest(bridge: string) {
   }
   throw new Error('Timed out waiting for the fixture request');
 }
+
+test('capacity worker batches only independent, already pending challenges for the same policy', () => {
+  const dir = scratch();
+  try {
+    const policy = path.join(dir, 'storage-policy.json');
+    fs.writeFileSync(policy, '{}');
+    const digest = createHash('sha256').update('{}').digest('hex');
+    const base = path.join(dir, 'storage-bridge');
+    fs.mkdirSync(base);
+    function request(letter: string, binding = digest) {
+      const nonce = letter.repeat(32);
+      const file = path.join(base, `${nonce}.request`);
+      fs.writeFileSync(file, JSON.stringify({ nonce, digest: binding, at: Date.now(), operation: 'capacity-report' }));
+      return file;
+    }
+    const a = request('a');
+    const b = request('b');
+    request('c', '0'.repeat(64));
+    let scans = 0;
+    capacity.runRequest(policy, a, () => {
+      scans++;
+      request('d');
+      return { roots: [], entries: [], issues: [] };
+    });
+    assert.equal(scans, 1);
+    for (const file of [a, b]) {
+      const reply = JSON.parse(fs.readFileSync(file.replace('.request', '.response'), 'utf8'));
+      assert.equal(reply.nonce, path.basename(file, '.request'));
+      assert.equal(reply.digest, digest);
+      assert.equal(reply.ready, true);
+    }
+    assert.equal(fs.readdirSync(base).filter((f) => f.endsWith('.response')).length, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('proof fixture waits for a complete asynchronously written request', async () => {
   const dir = scratch();

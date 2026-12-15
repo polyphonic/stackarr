@@ -4,9 +4,9 @@
   "version": "0.3.0-alpha.30",
   "license": "GPL-3.0-only",
   "devDependencies": {
-    "@biomejs/biome": "^2.5.3",
-    "syncpack": "^15.3.2",
-    "turbo": "^2.9.18"
+    "@biomejs/biome": "^2.6.5",
+    "syncpack": "^15.3.3",
+    "turbo": "^2.11.10"
   },
   "engines": {
     "node": ">=20"

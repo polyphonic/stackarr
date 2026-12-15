@@ -85,6 +85,25 @@ enabled_managed_services() {
     done <<< "$configured"
 }
 
+# Assess release-specific known incompatibilities before pulling; an absent
+# release entry warns but does not freeze routine application updates.
+check_image_compatibility() {
+    local service ids
+    local -a identities=()
+    for service in "$@"; do
+        ids="$(stackarr_compose "${profile_args[@]}" ps --all -q "$service")" || fail "Cannot inspect $service for update"
+        if [[ -n "$ids" ]]; then
+            [[ "$ids" =~ ^[[:xdigit:]]{12,64}$ ]] || fail "$service has ambiguous container identity"
+            identities+=("$service=$ids")
+        else
+            identities+=("$service")
+        fi
+    done
+    stackarr_compose "${profile_args[@]}" config --format json | \
+        COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-stackarr}" node "$ROOT_DIR/scripts/image-update-gate.cjs" "${identities[@]}" || \
+        fail "Known incompatible image transition held; running containers unchanged"
+}
+
 PULLED_MANAGED_SERVICES=()
 MANAGED_PULL_PARTIAL=false
 
@@ -213,12 +232,14 @@ update_managed_services() {
         return 0
     fi
 
-    ok "Pulling latest images for ${#services[@]} managed services"
+    check_image_compatibility "${services[@]}"
+    ok "Pulling images for ${#services[@]} managed services"
     pull_managed_services "${services[@]}"
 
     "$ROOT_DIR/scripts/naming.sh" prestart || true
     # A scoped update must never prune services excluded by a stale profile
     # snapshot (including the controller that owns this task).
+    if [[ " ${PULLED_MANAGED_SERVICES[*]} " == *" fileflows "* ]]; then prepare_fileflows_mounts; fi
     stackarr_compose "${profile_args[@]}" up -d --no-deps "${PULLED_MANAGED_SERVICES[@]}"
     remove_database_init_sidecar
     remove_inactive_torrent_client_container
@@ -249,10 +270,19 @@ stackarr_image_is_local() {
 }
 
 start_app_update_worker() {
-    # The updater must not start from a stale moving-tag image: an older
-    # controller image may not know the app-worker command yet. Compose pulls
-    # the worker before it starts, then the worker pulls/recreates the app.
-    local -a run_args=(--profile maintenance run --pull always --quiet-pull -d --rm)
+    # Pull the worker explicitly before launch; Compose run --pull flags are
+    # not supported by every installed Compose version. Never recreate the app
+    # or start dependencies if the worker pull fails.
+    if ! stackarr_compose --profile maintenance pull --quiet app-updater; then
+        fail "Stackarr updater image pull failed; the running controller was left unchanged"
+    fi
+    local -a run_args=(--profile maintenance run --no-deps -d --rm)
+    if [[ -n "${STACKARR_RELEASE_COMPATIBILITY_FILE:-}" ]]; then
+        case "$STACKARR_RELEASE_COMPATIBILITY_FILE" in
+            "$CONFIG_ROOT"/*|"$STATE_ROOT"/*) run_args+=(-e "STACKARR_RELEASE_COMPATIBILITY_FILE=$STACKARR_RELEASE_COMPATIBILITY_FILE") ;;
+            *) fail "Release matrix must be within shared config/state for updater handoff" ;;
+        esac
+    fi
     if [[ -n "${STACKARR_TASK_ID:-}" ]]; then
         run_args+=(-e "STACKARR_UPDATE_TASK_ID=$STACKARR_TASK_ID")
     fi
@@ -284,7 +314,9 @@ update_stackarr_app_worker() {
     # Let the dashboard command finish its final output write before the
     # independent worker begins appending to the same task.
     sleep 2
-    update_task_note "Pulling the published Stackarr controller image"
+    update_task_note "Checking known release incompatibilities before controller pull"
+    check_image_compatibility stackarr
+    update_task_note "Pulling the Stackarr controller image"
 
     if ! stackarr_compose --profile stackarr pull --quiet stackarr; then
         update_task_note "Stackarr image pull failed; the running controller was left unchanged"
@@ -330,6 +362,7 @@ update_stackarr_app() {
         return 0
     fi
 
+    check_image_compatibility stackarr
     start_app_update_worker
 }
 
