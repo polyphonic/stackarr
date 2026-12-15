@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location('boot_recovery', Path(__file__).with_name('boot_recovery.py'))
 assert spec is not None and spec.loader is not None
@@ -51,6 +51,54 @@ class Recovery(unittest.TestCase):
         with self.assertRaisesRegex(boot.Hold, 'preserved stopped services: radarr'):
             boot.recover(self.ops, 1000)
         self.assertEqual(self.rows['radarr'].phase, 'exited')
+
+    def test_app_swap_and_add_order_come_from_current_compose(self):
+        del self.rows['radarr']
+        self.rows['alpha-worker'] = row('alpha-worker', depends='z-store:service_healthy:false')
+        self.rows['z-store'] = row('z-store', depends='sonarr:service_started:false')
+        boot.recover(self.ops, 1000)
+        boot.recover(self.ops, 1000)
+        starts = [c.args[0] for c in self.ops.start.call_args_list]
+        self.assertEqual(starts, [row(n).cid for n in ('database', 'sonarr', 'z-store', 'alpha-worker', 'pulsarr')])
+        self.assertIn('z-store', [c.args[0].name for c in self.ops.ready.call_args_list])
+
+    def test_dependency_cycles_never_start_dependents(self):
+        self.rows['a'] = row('a', depends='b:service_started:false')
+        self.rows['b'] = row('b', depends='a:service_started:false')
+        with self.assertRaises(boot.Hold):
+            boot.recover(self.ops, 1000)
+        self.assertFalse({row('a').cid, row('b').cid} & {c.args[0] for c in self.ops.start.call_args_list})
+
+    def test_sigterm_requires_vm_shutdown_and_an_interrupted_group(self):
+        boot_time = 1797345849
+        rows = {n: row(n, finished=boot_time + 52) for n in ('stackarr', 'fileflows')}
+        item = row('flaresolverr', code=143, finished=boot_time - 13.668)
+        rows[item.name] = item
+        markers = ('📦 scon | time="12-15 14:43:53" level=info msg="stopping all containers"\n'
+                   '📦 scon | time="12-15 14:43:53" level=info msg="stopping container" container=docker\n')
+        with tempfile.TemporaryDirectory() as folder, patch.object(Path, 'home', return_value=Path(folder)):
+            log = Path(folder) / '.orbstack/log/vmgr.1.log'
+            log.parent.mkdir(parents=True)
+
+            def write(text, mtime=boot_time - 12):
+                log.write_text(text, encoding='utf-8')
+                os.utime(log, (mtime, mtime))
+
+            self.assertNotIn(item, boot.cohort(rows, boot_time))
+            write(markers)
+            self.assertIn(item, boot.cohort(rows, boot_time))
+            self.assertEqual(boot.cohort({'only': item, 'fileflows': rows['fileflows']}, boot_time), [])
+            for change in (dict(code=0), dict(code=137), dict(oom=True), dict(restart='always'),
+                           dict(finished=boot_time - 17), dict(started=boot_time + 5), dict(phase='created')):
+                rows[item.name] = item._replace(**change)
+                self.assertNotIn(rows[item.name], boot.cohort(rows, boot_time))
+            rows[item.name] = item
+            for malformed in (markers.replace('container=docker', 'container=other'),
+                              markers.replace('stopping all', 'manual'), markers.replace('14:43', '14:42')):
+                write(malformed)
+                self.assertNotIn(item, boot.cohort(rows, boot_time))
+            write(markers, boot_time - 86400)
+            self.assertNotIn(item, boot.cohort(rows, boot_time))
 
     def test_one_failure_is_not_a_reboot(self):
         for change in (dict(code=1), dict(code=137), dict(oom=True), dict(restart='always'),
@@ -121,6 +169,27 @@ class Recovery(unittest.TestCase):
         self.ops.backoff.assert_called_once()
         self.assertEqual(self.rows['pulsarr'].phase, 'running')
 
+    def test_independent_database_readiness_is_retried_only_at_login(self):
+        script = boot.SCRIPTS.parent / 'lib/common.sh'
+        result = subprocess.run(['bash', '-c', '''
+            set -eu
+            source "$1"
+            stackarr_runtime_is_container() { return 1; }
+            load_postgres_runtime_config_through_app() { exit 91; }
+            sleep() { :; }
+            tries=0
+            load_postgres_runtime_config_from_host() { tries=$((tries + 1)); [[ $tries == 3 ]]; }
+            export STACKARR_RUN_SOURCE=startup POSTGRES_DEPLOYMENT_MODE=independent
+            load_postgres_runtime_config
+            [[ $tries == 3 && ${STACKARR_BOOT_DATABASE_READY:-} == true ]] || exit 92
+            unset STACKARR_BOOT_DATABASE_READY
+            tries=0
+            load_postgres_runtime_config_from_host() { tries=$((tries + 1)); return 1; }
+            if load_postgres_runtime_config; then exit 93; fi
+            [[ $tries == 12 && -z ${STACKARR_BOOT_DATABASE_READY:-} ]]
+        ''', 'bash', str(script)], timeout=8, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_docker_timestamp_precision(self):
         self.assertAlmostEqual(boot.timestamp('1970-01-01T00:17:46.234567891Z'), 1066.234567)
         self.assertEqual(boot.timestamp('1970-01-01T00:17:46Z'), 1066)
@@ -139,7 +208,8 @@ class Recovery(unittest.TestCase):
                 {'version': 1, 'project': 'sample', 'phase': 'ready'}))
             (root / 'storage-bridge').mkdir()
             (compose / 'storage-override.json').write_text(json.dumps(
-                {'services': {name: {'restart': 'no'} for name in ['stackarr', 'sonarr', 'radarr']}}))
+                {'services': {name: {'restart': 'no'} for name in ['stackarr', 'sonarr', 'radarr', 'fileflows', 'new-worker']},
+                 'x-stackarr-login-services': ['stackarr', 'sonarr', 'radarr']}))
             (root / 'monitor.cjs').write_text(
                 'setInterval(() => require(process.env.CONTROL).respond(process.env.STACKARR_STORAGE_POLICY), 20).unref();')
             docker = root / 'docker'
@@ -148,6 +218,8 @@ import datetime, json, os, pathlib, re, subprocess, sys
 root = pathlib.Path(os.environ['STATE_ROOT'])
 boot = int(re.search(r'sec = (\d+)', subprocess.check_output(['/usr/sbin/sysctl','-n','kern.boottime'],text=True))[1])
 names = {'1'*64:'stackarr','2'*64:'sonarr','3'*64:'radarr'}
+if (root / 'swap').exists():
+    names = {'1'*64:'stackarr','4'*64:'fileflows','5'*64:'new-worker','6'*64:'disabled'}
 def date(seconds):
     return datetime.datetime.fromtimestamp(seconds,datetime.timezone.utc).isoformat().replace('+00:00','Z')
 if sys.argv[1]=='ps':
@@ -178,4 +250,15 @@ else:
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('Recovered 2', result.stdout)
             self.assertFalse((root / 'stackarr').exists())
+            self.assertIn('Recovered 0', login().stdout)
+            # No change to the login agent. A changed container label alone isn't enrollment.
+            (root / 'swap').touch()
+            self.assertNotEqual(login().returncode, 0)
+            self.assertFalse((root / 'fileflows').exists())
+            (compose / 'storage-override.json').write_text(json.dumps(
+                {'services': {name: {'restart': 'no'} for name in ['stackarr', 'fileflows', 'new-worker', 'disabled']},
+                 'x-stackarr-login-services': ['stackarr', 'fileflows', 'new-worker']}))
+            self.assertIn('Recovered 2', login().stdout)
+            self.assertTrue((root / 'fileflows').exists() and (root / 'new-worker').exists())
+            self.assertFalse((root / 'disabled').exists())
             self.assertIn('Recovered 0', login().stdout)

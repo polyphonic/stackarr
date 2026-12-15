@@ -431,10 +431,20 @@ load_postgres_runtime_config() {
     # The Compose exec helpers prepare generated files. Login must not render
     # anything, and the enrolled database may itself need recovery first.
     if [[ "${STACKARR_RUN_SOURCE:-}" == startup ]]; then
-        if load_postgres_runtime_config_from_host; then
-            export STACKARR_BOOT_DATABASE_READY=true
-            return 0
-        fi
+        local attempt=1 attempts=1
+        unset STACKARR_BOOT_DATABASE_READY
+        # Independent servers can still be opening their data directories at login.
+        # Never wait here for a bundled container that recovery must start first.
+        [[ "${POSTGRES_DEPLOYMENT_MODE:-managed}" != independent ]] || attempts=12
+        while (( attempt <= attempts )); do
+            if load_postgres_runtime_config_from_host; then
+                export STACKARR_BOOT_DATABASE_READY=true
+                return 0
+            fi
+            (( attempt < attempts )) || break
+            sleep 10
+            attempt=$((attempt + 1))
+        done
         return 1
     fi
     load_postgres_runtime_config_through_app || \

@@ -473,7 +473,7 @@ async function checkGuest(file, { timeout = 8000, attempts = 2, now = Date.now }
     code: 'STORAGE_PROOF_ABSENT'
   });
 }
-function composeOverride(file, source, rendered) {
+function composeOverride(file, source, rendered, profileArgs) {
   const text = fs.readFileSync(source, 'utf8').split(/^volumes:\s*$/m)[0];
   const services = {};
   // Guarded workloads must never restart ahead of the host's storage proof.
@@ -498,6 +498,21 @@ function composeOverride(file, source, rendered) {
       { type: 'bind', source: policyPath, target: policyPath, read_only: true, bind: { create_host_path: false } },
       { type: 'bind', source: bridgePath, target: bridgePath, bind: { create_host_path: false } }
     ];
+  }
+  // The storage render deliberately covers every profile. Keep the selected
+  // subset in the same atomic file, never in container labels or a second list.
+  if (profileArgs !== undefined) {
+    const args = profileArgs.trim().split('\n');
+    const selected = new Set();
+    for (let i = 0; i < args.length; i += 2) {
+      if (args[i] !== '--profile' || !/^[a-z0-9][a-z0-9_-]*$/.test(args[i + 1] || ''))
+        throw new Error('Invalid guarded Compose profiles');
+      selected.add(args[i + 1]);
+    }
+    const active = Object.entries(rendered.services)
+      .filter(([, service]) => !service.profiles?.length || service.profiles.some((name) => selected.has(name)))
+      .map(([name]) => name);
+    return { services, 'x-stackarr-login-services': active };
   }
   return { services };
 }
@@ -662,7 +677,11 @@ if (require.main === module) {
           'json'
         ])
       );
-      const result = JSON.stringify(composeOverride(file, arg, rendered), null, 2);
+      const result = JSON.stringify(
+        composeOverride(file, arg, rendered, process.env.STACKARR_GUARDED_PROFILES),
+        null,
+        2
+      );
       console.log(result);
     } else if (command === 'watch') await watch(file);
     else throw new Error('Invalid storage control command or missing --yes');
