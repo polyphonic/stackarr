@@ -9,3 +9,9 @@ Stackarr supports Transmission and qBittorrent, with one active client at a time
 Choose the preferred client in setup or Settings. The selected client profile is included when the stack starts. The inactive client can be removed so ports and state do not conflict.
 
 Download presets map categories for Radarr, Radarr 4K, Sonarr, Sonarr 4K, and related imports.
+
+## Login and privacy
+
+Use the Stackarr username and shared app password for Transmission. Reconfiguring the stack reconciles old per-app passwords and the managed download client connections. This does not make API keys, database passwords or VPN credentials the same as your login. After a change, try a private browser window and use **Test** on the download client in Sonarr and Radarr.
+
+Choose [Privacy](/docs/integrations/warp) before downloading. Opening a port on your home router does not open it on the VPN. The managed setup does not publish a peer port or negotiate provider port forwarding. Downloads can still use outgoing connections. Speeds vary with peers and the network path.

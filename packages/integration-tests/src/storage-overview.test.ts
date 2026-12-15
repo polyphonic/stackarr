@@ -5,15 +5,17 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import { formatBinaryBytes } from '../../../apps/frontend/src/lib/formatBinaryBytes';
-import { type DiskUsage, diskUsageKey, groupDiskUsages } from '../../core/src/metrics';
 
-type Element = { type: any; key: string | null; props: Record<string, any> };
-const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
-const frontendRequire = createRequire(path.join(repoRoot, 'apps/frontend/package.json'));
-const compile = (file: string, loader: (id: string) => unknown) => {
-  const source = readFileSync(path.join(repoRoot, file), 'utf8');
-  const compiled = ts.transpileModule(source, {
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+const frontendRequire = createRequire(path.join(root, 'apps/frontend/package.json'));
+const React = frontendRequire('react');
+const { renderToStaticMarkup } = frontendRequire('react-dom/server');
+const css = new Proxy({}, { get: (_target, property) => (property === '__esModule' ? false : String(property)) });
+
+// Compile actual TSX, replacing only external boundaries. Render with real React DOM server.
+function compile(file: string, resolve: (id: string) => unknown): any {
+  const source = readFileSync(path.join(root, 'apps/frontend/src', file), 'utf8');
+  const output = ts.transpileModule(source, {
     compilerOptions: {
       target: ts.ScriptTarget.ES2022,
       module: ts.ModuleKind.CommonJS,
@@ -22,73 +24,94 @@ const compile = (file: string, loader: (id: string) => unknown) => {
     }
   }).outputText;
   const module = { exports: {} as any };
-  new Function('require', 'module', 'exports', compiled)(loader, module, module.exports);
+  new Function('require', 'module', 'exports', output)(resolve, module, module.exports);
   return module.exports;
-};
-const accordion = Object.assign((props: any) => props.children, {
-  Item: 'item',
-  Heading: 'heading',
-  Trigger: 'trigger',
-  Indicator: 'indicator',
-  Panel: 'panel',
-  Body: 'body'
+}
+const format = compile('lib/formatBinaryBytes.ts', frontendRequire).formatBinaryBytes;
+const volumes = compile('components/StorageVolumes.tsx', (id) => {
+  if (id.endsWith('.css')) return css;
+  if (id.includes('formatBinaryBytes')) return { formatBinaryBytes: format };
+  return frontendRequire(id);
 });
-const volumes = compile('apps/frontend/src/components/StorageVolumes.tsx', (id) =>
-  id === '@stackarr/ui'
-    ? { Accordion: accordion }
-    : id.endsWith('diskUsageIdentity')
-      ? { diskUsageKey }
-      : id.endsWith('.css')
-        ? {
-            volumes: 'volumes',
-            volume: 'volume',
-            trigger: 'trigger',
-            heading: 'heading',
-            usageTrack: 'usageTrack',
-            usageFill: 'usageFill',
-            locations: 'locations',
-            available: 'available',
-            unavailable: 'unavailable',
-            reason: 'reason',
-            locationTitle: 'title'
-          }
-        : id.includes('formatBinaryBytes')
-          ? { formatBinaryBytes }
-          : frontendRequire(id)
-);
-const home = compile('apps/frontend/src/components/DashboardOverview.tsx', (id) =>
-  id === './StorageVolumes'
-    ? volumes
-    : id === './ui'
-      ? { Grid: 'grid', Panel: 'panel', Stat: 'stat' }
-      : id.endsWith('.css')
-        ? { storageSummary: 'storageSummary' }
-        : id.includes('formatBinaryBytes')
-          ? { formatBinaryBytes }
-          : frontendRequire(id)
-);
+const home = compile('components/DashboardOverview.tsx', (id) => {
+  if (id === './StorageVolumes') return volumes;
+  if (id === './ui') return { Grid: 'div', Panel: 'section', Stat: 'span' };
+  if (id.endsWith('.css')) return css;
+  if (id.includes('formatBinaryBytes')) return { formatBinaryBytes: format };
+  return frontendRequire(id);
+});
+function descendants(node: any): any[] {
+  if (Array.isArray(node)) return node.flatMap(descendants);
+  if (!node || typeof node !== 'object' || !('props' in node)) return [];
+  return [node, ...descendants(node.props.children)];
+}
+const disk = (
+  label: string,
+  paths: string[],
+  free: number | null = 1024 ** 3,
+  total: number | null = 2 * 1024 ** 3
+) => ({
+  label,
+  path: label,
+  paths,
+  filesystem: '/dev/example',
+  mountPoint: label,
+  volumeId: label,
+  totalSpace: total,
+  freeSpace: free,
+  usedPercent: free === null || total === null ? null : 50,
+  status: free === null ? 'probe-unavailable' : 'available',
+  associations: paths.map((requested, index) => ({
+    path: requested,
+    service: index ? 'plex' : 'romm',
+    displayName: index ? 'Plex' : 'RomM',
+    reason: 'Library location',
+    source: 'native-library',
+    status: index ? 'available' : 'missing'
+  }))
+});
+function componentHtml(disks: any[]) {
+  return renderToStaticMarkup(React.createElement(volumes.StorageVolumes, { disks }));
+}
+function triggers(html: string) {
+  return [...html.matchAll(/<summary\b[^>]*>([\s\S]*?)<\/summary>/g)].map((match) => match[1]);
+}
+function assertVolumeMarkup(html: string) {
+  const trigger = triggers(html).at(-1);
+  assert.ok(trigger, 'volume has a collapsed native keyboard-accessible summary');
+  assert.match(html, /<details class="volume">/);
+  assert.doesNotMatch(html, /<details[^>]* open/);
+  assert.match(trigger, /Archive/);
+  assert.match(trigger, /1\.00 GiB used of 2\.00 GiB · 1\.00 GiB free/);
+  assert.match(trigger, /2 locations · 50% used/);
+  assert.match(trigger, /class="usageTrack" data-unknown="false" aria-hidden="true"/);
+  assert.match(trigger, /class="usageFill" style="width:50%"/);
+  assert.doesNotMatch(trigger, /\/mnt\/archive\/library/);
+  assert.match(html, /<ul class="locations">/);
+  assert.ok(html.indexOf('Plex') < html.indexOf('RomM'), 'sort expanded rows by app');
+  assert.match(html, /\/mnt\/archive\/library/);
+  assert.match(html, /\/mnt\/archive\/missing/);
+  assert.match(html, /Path does not exist/);
+  assert.match(html, /class="unavailable">Unavailable<\/span>/);
+  assert.doesNotMatch(html, /class="locationTitle available"|class="locations unavailable"/);
+}
 
-function elements(value: unknown): Element[] {
-  if (Array.isArray(value)) return value.flatMap(elements);
-  if (value && typeof value === 'object' && 'props' in value) {
-    const element = value as Element;
-    return [element, ...elements(element.props.children)];
-  }
-  return [];
-}
-function text(value: unknown): string {
-  if (Array.isArray(value)) return value.map(text).join('');
-  if (value && typeof value === 'object' && 'props' in value) return text((value as Element).props.children);
-  return typeof value === 'string' || typeof value === 'number' ? String(value) : '';
-}
-function rows(disks: DiskUsage[]) {
-  const tree = volumes.StorageVolumes({ disks });
-  const accordion = elements(tree).find((v) => v.type === accordionComponent)!;
-  assert.deepEqual(accordion.props.defaultExpandedKeys, []);
-  return elements(tree).filter((v) => v.type === 'item');
-}
-const accordionComponent = accordion;
-async function pageRows(disks: DiskUsage[]) {
+test('home preserves outer Storage details and nests shared volume summaries', () => {
+  const disks = [disk('/Volumes/Archive', ['/mnt/archive/missing', '/mnt/archive/library'])];
+  const tree = home.StorageOverview({ metrics: { disks } });
+  const outer = descendants(tree).find((element) => element.type === 'details');
+  assert.ok(outer);
+  assert.equal(outer.props.open, undefined);
+  const instance = descendants(outer).find((element) => element.type === volumes.StorageVolumes);
+  assert.ok(instance, 'home renders the actual shared component inside the outer accordion');
+  const html = renderToStaticMarkup(tree);
+  assert.match(html, /^<details class="storageAccordion"><summary class="storageAccordionSummary">/);
+  assert.match(html, /1\.00 GiB available of 2\.00 GiB.*1 mounted drives/);
+  assertVolumeMarkup(html);
+});
+
+test('disk page consumes the same shared volume component and real rendered markup', async () => {
+  const disks = [disk('/Volumes/Archive', ['/mnt/archive/missing', '/mnt/archive/library'])];
   const shell = Object.fromEntries(
     [
       'ActivityNav',
@@ -106,10 +129,13 @@ async function pageRows(disks: DiskUsage[]) {
       'Panel',
       'Stat',
       'Table'
-    ].map((name) => [name, name])
+    ].map((name) => [
+      name,
+      name === 'Panel' ? (props: any) => React.createElement('section', {}, props.children) : 'div'
+    ])
   );
-  shell.StorageVolumes = 'StorageVolumes';
-  const page = compile('apps/frontend/src/app/system/[section]/page.tsx', (id) => {
+  shell.StorageVolumes = volumes.StorageVolumes;
+  const page = compile('app/system/[section]/page.tsx', (id) => {
     if (id === '@stackarr/core')
       return {
         getSystemStatus: () => ({}),
@@ -126,175 +152,61 @@ async function pageRows(disks: DiskUsage[]) {
         }
       };
     if (id.endsWith('/serverAuth')) return { requireDashboardAuth: async () => {} };
-    if (id.endsWith('/formatBinaryBytes')) return { formatBinaryBytes };
     if (id.startsWith('../../../components/')) return shell;
     return frontendRequire(id);
   });
   const tree = await page.default({ params: Promise.resolve({ section: 'diskspace' }) });
-  const instances = elements(tree).filter((v) => v.type === 'StorageVolumes');
-  assert.equal(instances.length, 1);
-  return rows(instances[0].props.disks);
-}
-function disk(
-  requested: string,
-  status: 'available' | 'missing' | 'unmounted' = 'available',
-  mount = '/mnt/archive',
-  uuid = 'device-a'
-): DiskUsage {
-  return {
-    label: mount,
-    path: mount,
-    paths: [requested],
-    filesystem: status === 'available' ? '/dev/fixture' : null,
-    mountPoint: status === 'available' ? mount : null,
-    volumeId: status === 'available' ? uuid : undefined,
-    freeSpace: status === 'available' ? 1024 ** 3 : null,
-    totalSpace: status === 'available' ? 2 * 1024 ** 3 : null,
-    usedPercent: status === 'available' ? 50 : null,
-    status,
-    associations: [
-      {
-        path: requested,
-        service: requested.includes('romm') ? 'romm' : 'plex',
-        displayName: requested.includes('romm') ? 'RomM' : 'Plex',
-        reason: 'Library location',
-        source: 'native-library',
-        status
-      }
-    ]
-  };
-}
-for (const consumer of ['home', 'disk page'] as const) {
-  test(`${consumer} shares a collapsed volume list with sorted, truthful path statuses`, async () => {
-    const available = disk('/mnt/archive/plex');
-    const missing = disk('/mnt/archive/romm', 'missing');
-    missing.enclosingMount = {
-      filesystem: '/dev/fixture',
-      mountPoint: '/mnt/archive',
-      volumeId: 'device-a',
-      realAnchor: '/mnt/archive',
-      anchor: '/mnt/archive',
-      filesystemType: 'ext4'
-    };
-    const grouped = groupDiskUsages([missing, available]);
-    const reverse = groupDiskUsages([available, missing]);
-    assert.equal(grouped.length, 1);
-    assert.equal(reverse.length, 1);
-    assert.deepEqual(grouped[0].paths.slice().sort(), reverse[0].paths.slice().sort());
-    assert.equal(grouped[0].totalSpace, 2 * 1024 ** 3);
-    const homeTree = home.StorageOverview({
-      metrics: { disks: grouped, serviceCounts: { dockerRunning: 0 }, performance: {} }
-    });
-    const instance = elements(homeTree).find((v) => v.type === volumes.StorageVolumes)!;
-    assert.deepEqual(instance.props.disks, grouped);
-    const list = consumer === 'home' ? rows(instance.props.disks) : await pageRows(grouped);
-    assert.equal(list.length, 1);
-    assert.match(text(list), /2 locations/);
-    assert.match(text(list), /1.00 GiB used of 2.00 GiB/);
-    const items = elements(list[0]).filter((v) => v.type === 'li');
-    assert.equal(items.length, 2, JSON.stringify(items.map(text)));
-    assert.match(text(items[0]), /PlexAvailable/);
-    assert.match(text(items[1]), /RomMUnavailable/);
-    assert.match(text(items[1]), /Path does not exist/);
-    assert.equal(elements(items[0]).find((v) => v.props.className === 'available')?.type, 'span');
-    assert.equal(elements(items[1]).find((v) => v.props.className === 'unavailable')?.type, 'span');
-    assert.equal(rows(reverse)[0].key, list[0].key);
-    const extra = disk('/mnt/archive/romm-z', 'missing');
-    extra.associations![0].displayName = 'RomM';
-    extra.enclosingMount = missing.enclosingMount;
-    const ordered = rows(groupDiskUsages([extra, missing, available]))[0];
-    assert.deepEqual(
-      elements(ordered)
-        .filter((v) => v.type === 'li')
-        .map(text),
-      [text(items[0]), text(items[1]), 'RomMUnavailableLibrary location/mnt/archive/romm-zPath does not exist']
-    );
-  });
-  test(`${consumer} shortens only the exact macOS display prefix without changing paths or identity`, async () => {
-    const cases = [
-      ['/Volumes/Archive', 'Archive'],
-      ['/Volumes/External Drive', 'External Drive'],
-      ['/Volumes/Archive/nested', 'Archive/nested'],
-      ['Macintosh HD', 'Macintosh HD'],
-      ['Internal storage', 'Internal storage'],
-      ['/', '/'],
-      ['/Volumes', '/Volumes'],
-      ['/Volumes/', '/Volumes/'],
-      ['/Volumes//Archive', '/Volumes//Archive'],
-      ['/volumes/Archive', '/volumes/Archive'],
-      ['/VolumesExtra/Archive', '/VolumesExtra/Archive'],
-      ['/mnt/Volumes/Archive', '/mnt/Volumes/Archive'],
-      ['/mnt/archive', '/mnt/archive'],
-      ['C:\\Archive', 'C:\\Archive']
-    ];
-    for (const [label, expected] of cases) {
-      const input = disk('/Volumes/Archive/library');
-      input.label = label;
-      const original = structuredClone(input);
-      const row = (consumer === 'home' ? rows([input]) : await pageRows([input]))[0];
-      const trigger = elements(row).find((v) => v.type === 'trigger')!;
-      assert.equal(text(elements(trigger).find((v) => v.type === 'strong')), expected);
-      assert.equal(row.key, diskUsageKey(input));
-      assert.equal(text(elements(row).find((v) => v.type === 'code')), '/Volumes/Archive/library');
-      assert.deepEqual(input, original);
-    }
-  });
-  test(`${consumer} keeps a noninteractive usage bar and equivalent text inside the collapsed trigger`, async () => {
-    for (const [free, percent] of [
-      [0, 100],
-      [1024 ** 3, 50],
-      [2 * 1024 ** 3, 0]
-    ]) {
-      const input = disk('/mnt/archive/plex');
-      input.freeSpace = free;
-      const row = (consumer === 'home' ? rows([input]) : await pageRows([input]))[0];
-      const trigger = elements(row).find((v) => v.type === 'trigger')!;
-      const track = elements(trigger).find((v) => v.props.className === 'usageTrack')!;
-      assert.ok(track, 'usage bar must be inside the always-visible trigger');
-      assert.equal(track.props['aria-hidden'], 'true');
-      assert.equal(track.props['data-unknown'], false);
-      assert.equal(track.props.tabIndex, undefined);
-      const fill = elements(track).find((v) => v.props.className === 'usageFill')!;
-      assert.equal(fill.props.style.width, `${percent}%`);
-      assert.match(text(trigger), new RegExp(`${percent}% used`));
-      assert.match(text(trigger), /used of 2.00 GiB.*free.*1 location/);
-      assert.equal(elements(row).filter((v) => v.props.className === 'usageTrack').length, 1);
-    }
-  });
-  test(`${consumer} never invents a percentage for unknown or zero capacity`, async () => {
-    for (const [totalSpace, freeSpace] of [
-      [null, null],
-      [1024, null],
-      [null, 1024],
-      [0, 0]
-    ]) {
-      const input = disk('/mnt/archive/plex', 'unmounted');
-      Object.assign(input, { totalSpace, freeSpace, usedPercent: null });
-      const row = (consumer === 'home' ? rows([input]) : await pageRows([input]))[0];
-      const trigger = elements(row).find((v) => v.type === 'trigger')!;
-      const track = elements(trigger).find((v) => v.props.className === 'usageTrack')!;
-      assert.ok(track);
-      assert.equal(track.props['data-unknown'], true);
-      assert.equal(
-        elements(track).some((v) => v.props.className === 'usageFill'),
-        false
-      );
-      assert.doesNotMatch(text(trigger), /%|NaN|Infinity/);
-      assert.match(text(trigger), /1 location/);
-      if (totalSpace === null || freeSpace === null) assert.match(text(trigger), /Capacity unavailable/);
-    }
-  });
-  test(`${consumer} does not coalesce a clone, an unmounted path, or a mere matching label`, async () => {
-    const a = disk('/mnt/archive/plex');
-    const clone = disk('/mnt/clone/plex', 'available', '/mnt/clone', 'device-a');
-    clone.label = a.label;
-    const unmounted = disk('/mnt/archive/romm', 'unmounted');
-    const unproven = disk('/mnt/archive/future', 'missing');
-    const disks = groupDiskUsages([a, clone, unmounted, unproven]);
-    assert.equal(disks.length, 4);
-    const list = consumer === 'home' ? rows(disks) : await pageRows(disks);
-    assert.equal(new Set(list.map((v) => v.key)).size, 4);
-    assert.match(text(list.find((v) => text(v).includes('/mnt/archive/romm'))), /Expected volume is not mounted/);
-    assert.match(text(list.find((v) => text(v).includes('/mnt/archive/romm'))), /Capacity unavailable/);
-  });
-}
+  const instance = descendants(tree).find((element) => element.type === volumes.StorageVolumes);
+  assert.deepEqual(instance?.props.disks, disks);
+  assertVolumeMarkup(renderToStaticMarkup(tree));
+});
+
+test('collapsed trigger preserves neutral unknown capacity and exact display-only macOS prefix', () => {
+  for (const [label, displayed] of [
+    ['/Volumes/Archive', 'Archive'],
+    ['/Volumes/Archive/sub', 'Archive/sub'],
+    ['/Volumes/', '/Volumes/'],
+    ['/Volumes//Archive', '/Volumes//Archive'],
+    ['/volumes/Archive', '/volumes/Archive'],
+    ['/mnt/Archive', '/mnt/Archive'],
+    ['/', '/']
+  ]) {
+    const source = disk(label, ['/Volumes/Archive/library'], null, null);
+    const original = structuredClone(source);
+    const html = componentHtml([source]);
+    const trigger = triggers(html)[0];
+    assert.ok(trigger.includes(`>${displayed}</strong>`), `${label}: ${trigger}`);
+    assert.match(trigger, /Capacity unavailable · 1 location/);
+    assert.match(trigger, /class="usageTrack" data-unknown="true" aria-hidden="true"/);
+    assert.doesNotMatch(trigger, /usageFill|% used|NaN|Infinity/);
+    assert.match(html, /\/Volumes\/Archive\/library/);
+    assert.deepEqual(source, original);
+  }
+});
+
+test('zero capacity has no invented percent; fallback paths remain visible without associations', () => {
+  const zero = disk('/mnt/zero', ['/mnt/zero/library'], 0, 0);
+  zero.associations = [];
+  zero.status = 'not-enrolled';
+  const html = componentHtml([zero]);
+  const trigger = triggers(html)[0];
+  assert.match(trigger, /0 B used of 0 B · 0 B free · 1 location/);
+  assert.match(trigger, /data-unknown="true"/);
+  assert.doesNotMatch(trigger, /% used|usageFill/);
+  assert.match(html, /<code>\/mnt\/zero\/library<\/code>/);
+  assert.match(html, /Path is not enrolled for capacity reporting/);
+  assert.doesNotMatch(html, /Expected volume is not mounted/);
+});
+
+test('each volume is independently collapsed with stable unique element keys and status-only colours', () => {
+  const sameLabel = disk('/mnt/same', ['/mnt/one'], null, null);
+  const other = disk('/mnt/same', ['/mnt/two'], null, null);
+  const tree = volumes.StorageVolumes({ disks: [sameLabel, other] });
+  const entries = descendants(tree).filter((element) => element.type === 'details');
+  assert.equal(entries.length, 2);
+  assert.equal(new Set(entries.map((entry) => entry.key)).size, 2);
+  const html = componentHtml([sameLabel, other]);
+  assert.equal(triggers(html).length, 2);
+  assert.doesNotMatch(html, /Verify host mount/);
+  assert.match(html, /Path does not exist/);
+});

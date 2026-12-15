@@ -8,11 +8,13 @@ export type ServiceFavorite = {
   browserUrl?: string;
 };
 
-export function listServiceFavoritesAction(): ServiceFavorite[] {
-  const services = getServices();
+export function listServiceFavoritesAction(
+  services = getServices(),
+  names = readSettings().ui.serviceFavorites
+): ServiceFavorite[] {
   const byName = new Map(services.map((service) => [service.name, service]));
 
-  return favoriteNames()
+  return uniqueNames(names)
     .map((name) => byName.get(name))
     .filter((service): service is ServiceSummary => Boolean(service))
     .filter((service) => service.mode !== 'disabled' && Boolean(service.localUrl || service.browserUrl))
@@ -42,10 +44,6 @@ export function updateServiceFavoritesAction(input: { names: string[] }) {
     accepted: true,
     favorites: listServiceFavoritesAction()
   };
-}
-
-function favoriteNames() {
-  return uniqueNames(readSettings().ui.serviceFavorites);
 }
 
 function uniqueNames(names: unknown) {

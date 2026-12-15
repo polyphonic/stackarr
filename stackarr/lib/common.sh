@@ -428,6 +428,15 @@ load_postgres_runtime_config() {
         load_postgres_runtime_config_in_container
         return $?
     fi
+    # The Compose exec helpers prepare generated files. Login must not render
+    # anything, and the enrolled database may itself need recovery first.
+    if [[ "${STACKARR_RUN_SOURCE:-}" == startup ]]; then
+        if load_postgres_runtime_config_from_host; then
+            export STACKARR_BOOT_DATABASE_READY=true
+            return 0
+        fi
+        return 1
+    fi
     load_postgres_runtime_config_through_app || \
         { [[ "${POSTGRES_DEPLOYMENT_MODE:-managed}" == managed ]] && load_postgres_runtime_config_through_database; } || \
         load_postgres_runtime_config_from_host
@@ -486,7 +495,7 @@ import sys
 env_file = sys.argv[1]
 include = re.compile(
     r"^(POSTGRES_(DEPLOYMENT_MODE|HOST|PORT)|REDIS_(DEPLOYMENT_MODE|HOST|PORT))$|"
-    r"^(APP_ROOT|CONFIG_ROOT|STATE_ROOT|LOG_ROOT|MEDIA_ROOT|MUSIC_ROOT|DOWNLOADS_ROOT|TORRENT_ARCHIVE_ROOT|BOOKS_ROOT|GAMES_ROOT|BACKUP_ROOT|BACKUP_STAGING_ROOT|"
+    r"^(PRIVACY_PROVIDER|APP_ROOT|CONFIG_ROOT|STATE_ROOT|LOG_ROOT|MEDIA_ROOT|MEDIA_PATH_LAYOUT|CONTAINER_.*|MUSIC_ROOT|DOWNLOADS_ROOT|TORRENT_ARCHIVE_ROOT|BOOKS_ROOT|GAMES_ROOT|BACKUP_ROOT|BACKUP_STAGING_ROOT|"
     r"COMPOSE_PROJECT_NAME|TIMEZONE|PUID|PGID|USERNAME|PASSWORD|USER_EMAIL|PREFERRED_TORRENT_CLIENT|"
     r"STACKARR_.*|ENABLE_.*|PLEX_.*|JELLYFIN_.*|BOOKORBIT_.*|IMMICH_.*|ROMM_.*|QUESTARR_.*|YOUTARR_.*|DATABASE_.*|SEERR_.*|PULSARR_.*|TDARR_.*|MAINTAINERR_.*|CLEANUPARR_.*|MOSQUITTO_.*|HOMEASSISTANT_.*|FRIGATE_.*|AGREGARR_.*|TRACEARR_.*|BAZARR_.*|"
     r"PROWLARR_.*|RADARR.*|SONARR.*|LIDARR_.*|TIDARR_.*|TINYMEDIAMANAGER_.*|"
@@ -560,7 +569,7 @@ load_browser_link_runtime_settings() {
     db_file="$(default_stackarr_database_file)"
     local exporter="$ROOT_DIR/scripts/settings-export.cjs"
 
-    : "${STACKARR_SERVICE_URL_MODE:=localhost}"
+    : "${STACKARR_SERVICE_URL_MODE:=portless}"
     : "${STACKARR_SERVICE_URL_SCHEME:=https}"
     : "${STACKARR_SERVICE_URL_HOST_SUFFIX:=stack}"
     : "${STACKARR_UNIFY_SERVICE_URLS:=false}"
@@ -613,23 +622,15 @@ browser_service_url() {
 }
 
 apply_browser_link_runtime_defaults() {
+    # Browser callback URLs are distinct from host-reachable API/MCP origins.
+    # Never rewrite BOOKORBIT_URL or IMMICH_URL when choosing friendly links.
     local public_bookorbit_url
-    local public_immich_url
-
     public_bookorbit_url="$(browser_service_url bookorbit || true)"
-    public_immich_url="$(browser_service_url immich || true)"
-
-    if [[ -n "$public_bookorbit_url" ]] && is_loopback_url "${BOOKORBIT_URL:-}"; then
-        BOOKORBIT_URL="$public_bookorbit_url"
-    fi
     if [[ -n "$public_bookorbit_url" ]] && is_loopback_url "${BOOKORBIT_APP_URL:-}"; then
         BOOKORBIT_APP_URL="$public_bookorbit_url"
     fi
     if [[ -n "$public_bookorbit_url" ]] && is_loopback_url "${BOOKORBIT_CLIENT_URL:-}"; then
         BOOKORBIT_CLIENT_URL="$public_bookorbit_url"
-    fi
-    if [[ -n "$public_immich_url" ]] && is_loopback_url "${IMMICH_URL:-}"; then
-        IMMICH_URL="$public_immich_url"
     fi
 }
 
@@ -703,9 +704,14 @@ load_env() {
     : "${TIMEZONE:=Etc/UTC}"
     : "${PUID:=$(id -u)}"
     : "${PGID:=$(id -g)}"
+    : "${MEDIA_PATH_LAYOUT:=legacy}"
     : "${MEDIA_ROOT:=$APP_ROOT/media}"
     : "${MUSIC_ROOT:=$MEDIA_ROOT/Music}"
-    : "${DOWNLOADS_ROOT:=$APP_ROOT/downloads}"
+    if [[ "${MEDIA_PATH_LAYOUT:-legacy}" == shared ]]; then
+        : "${DOWNLOADS_ROOT:=$MEDIA_ROOT/Downloads}"
+    else
+        : "${DOWNLOADS_ROOT:=$APP_ROOT/downloads}"
+    fi
     : "${CONFIG_ROOT:=$APP_ROOT/config}"
     : "${STATE_ROOT:=$APP_ROOT/state}"
     : "${TORRENT_ARCHIVE_ROOT:=$STATE_ROOT/torrent-archive}"
@@ -757,7 +763,11 @@ load_env() {
     : "${TDARR_INTERNAL_NODE:=true}"
     : "${TDARR_START_PAUSED:=true}"
     : "${TDARR_NODE_NAME:=stackarr-node}"
-    : "${TDARR_CACHE_ROOT:=$APP_ROOT/cache/tdarr}"
+    if [[ "${MEDIA_PATH_LAYOUT:-legacy}" == shared ]]; then
+        : "${TDARR_CACHE_ROOT:=$DOWNLOADS_ROOT/transcodes}"
+    else
+        : "${TDARR_CACHE_ROOT:=$APP_ROOT/cache/tdarr}"
+    fi
     : "${TDARR_MEDIA_ROOT:=$MEDIA_ROOT}"
     if flag_enabled "$ENABLE_TDARR" && [[ -z "$TDARR_API_KEY" ]]; then
         TDARR_API_KEY="tapi_$(random_hex_secret 24)"
@@ -837,18 +847,20 @@ load_env() {
     : "${USERNAME:=admin}"
     : "${PASSWORD:=}"
     : "${USER_EMAIL:=}"
-    : "${TRANSMISSION_PASSWORD:=$PASSWORD}"
-    : "${QBITTORRENT_PASSWORD:=$PASSWORD}"
-    : "${PROWLARR_PASSWORD:=$PASSWORD}"
-    : "${RADARR_PASSWORD:=$PASSWORD}"
-    : "${RADARR4K_PASSWORD:=$PASSWORD}"
-    : "${SONARR_PASSWORD:=$PASSWORD}"
-    : "${SONARR4K_PASSWORD:=$PASSWORD}"
-    : "${LIDARR_PASSWORD:=$PASSWORD}"
-    : "${BAZARR_PASSWORD:=$PASSWORD}"
-    : "${PULSARR_PASSWORD:=$PASSWORD}"
-    : "${BOOKORBIT_PASSWORD:=$PASSWORD}"
-    : "${TINYMEDIAMANAGER_PASSWORD:=$PASSWORD}"
+    # Legacy per-service overrides are not independent managed credentials.
+    # Never let a stale value or a redacted preview override the global login.
+    TRANSMISSION_PASSWORD="$PASSWORD"
+    QBITTORRENT_PASSWORD="$PASSWORD"
+    PROWLARR_PASSWORD="$PASSWORD"
+    RADARR_PASSWORD="$PASSWORD"
+    RADARR4K_PASSWORD="$PASSWORD"
+    SONARR_PASSWORD="$PASSWORD"
+    SONARR4K_PASSWORD="$PASSWORD"
+    LIDARR_PASSWORD="$PASSWORD"
+    BAZARR_PASSWORD="$PASSWORD"
+    PULSARR_PASSWORD="$PASSWORD"
+    BOOKORBIT_PASSWORD="$PASSWORD"
+    TINYMEDIAMANAGER_PASSWORD="$PASSWORD"
     : "${TRANSMISSION_URL:=http://127.0.0.1:9091}"
     : "${QBITTORRENT_URL:=http://127.0.0.1:8081}"
     : "${PROWLARR_URL:=http://127.0.0.1:9696}"
@@ -895,10 +907,6 @@ load_env() {
     : "${ROMM_LIBRARY_ROOT:=$GAMES_ROOT}"
     : "${ROMM_ADDITIONAL_GAMES_ROOT:=}"
     export ROMM_ADDITIONAL_GAMES_ROOT
-    : "${ROMM_STEAM_LIBRARY_ENABLED:=false}"
-    : "${ROMM_STEAM_MAC_LIBRARY_ROOT:=}"
-    : "${ROMM_STEAM_WINDOWS_LIBRARY_ROOT:=}"
-    : "${ROMM_STEAM_LINUX_LIBRARY_ROOT:=}"
     : "${ROMM_ASSETS_ROOT:=$CONFIG_ROOT/romm/assets}"
     : "${ROMM_CONFIG_ROOT:=$CONFIG_ROOT/romm/config}"
     : "${ROMM_RESOURCES_ROOT:=$CONFIG_ROOT/romm/resources}"
@@ -1299,6 +1307,8 @@ load_env() {
     : "${SONARR_4K_CATEGORY:=tv-sonarr-uhd}"
     : "${LIDARR_CATEGORY:=lidarr}"
     : "${PLEX_BACKUP_MODE:=lite}"
+    : "${PRIVACY_PROVIDER:=off}"
+    export PRIVACY_PROVIDER
     : "${CLOUDFLARE_API_TOKEN:=}"
     : "${CLOUDFLARE_ACCOUNT_ID:=}"
     : "${CLOUDFLARE_ZONE_ID:=}"
@@ -1313,6 +1323,12 @@ load_env() {
     : "${CLOUDFLARE_ACCESS_ENABLED:=false}"
     : "${CLOUDFLARE_ACCESS_ALLOWED_EMAILS:=}"
     : "${CLOUDFLARE_ACCESS_SESSION_DURATION:=720h}"
+    : "${CLOUDFLARE_FRIENDS_RECONCILE_ENABLED:=false}"
+    : "${CLOUDFLARE_FRIENDS_POLICY_ID:=}"
+    : "${CLOUDFLARE_FRIENDS_APP_IDS:=}"
+    : "${CLOUDFLARE_FRIENDS_PINNED_EMAILS:=}"
+    : "${CLOUDFLARE_FRIENDS_HOOK_SECRET_FILE:=}"
+    : "${CLOUDFLARE_FRIENDS_API_TOKEN_FILE:=$STATE_ROOT/cloudflare-api-token}"
     : "${SEERR_ORIGIN_URL:=http://127.0.0.1:5055}"
     apply_browser_link_runtime_defaults
     case "$(lowercase "$PREFERRED_TORRENT_CLIENT")" in
@@ -1323,7 +1339,7 @@ load_env() {
             PREFERRED_TORRENT_CLIENT="transmission"
             ;;
     esac
-    export TORRENT_ARCHIVE_ROOT
+    export TORRENT_ARCHIVE_ROOT MEDIA_PATH_LAYOUT
     export STACKARR_REPO_ROOT STACKARR_DATABASE_FILE STACKARR_DATABASE_DIR STACKARR_DATABASE_MODE STACKARR_DATABASE_URL STACKARR_LOG_DATABASE_URL STACKARR_POSTGRES_DATABASE STACKARR_POSTGRES_MAIN_DATABASE STACKARR_POSTGRES_LOG_DATABASE STACKARR_POSTGRES_USER STACKARR_POSTGRES_PASSWORD COMPOSE_PROJECT_NAME TIMEZONE PUID PGID MEDIA_ROOT MUSIC_ROOT DOWNLOADS_ROOT APP_ROOT CONFIG_ROOT STATE_ROOT LOG_ROOT PLEX_CONFIG_PATH PLEX_PREFS_PATH PLEX_INSTALL_MODE JELLYFIN_INSTALL_MODE JELLYFIN_CONFIG_PATH ENABLE_MOVIES ENABLE_TV_SHOWS ENABLE_4K_SERVARR ENABLE_BAZARR ENABLE_LIDARR ENABLE_BOOKORBIT ENABLE_IMMICH ENABLE_ROMM BOOKORBIT_JWT_SECRET BOOKORBIT_SETUP_TOKEN BOOKORBIT_DATABASE_URL BOOKORBIT_POSTGRES_DATABASE BOOKORBIT_POSTGRES_USER BOOKORBIT_POSTGRES_PASSWORD BOOKORBIT_IMAGE BOOKORBIT_BIND_IP BOOKORBIT_WEB_PORT BOOKORBIT_CONTAINER_PORT BOOKORBIT_URL BOOKORBIT_APP_URL BOOKORBIT_CLIENT_URL BOOKS_ROOT DATABASE_IMAGE DATABASE_PGDATA DATABASE_BIND_IP DATABASE_HOST_PORT DATABASE_NAME DATABASE_SUPERUSER DATABASE_SUPERUSER_PASSWORD REDIS_IMAGE SEERR_DB_TYPE SEERR_POSTGRES_DATABASE SEERR_POSTGRES_USER SEERR_POSTGRES_PASSWORD PULSARR_DB_TYPE PULSARR_DB_PATH PULSARR_DB_HOST PULSARR_DB_PORT PULSARR_DB_NAME PULSARR_DB_USER PULSARR_DB_PASSWORD PULSARR_POSTGRES_DATABASE PULSARR_POSTGRES_USER PULSARR_POSTGRES_PASSWORD BAZARR_POSTGRES_ENABLED BAZARR_POSTGRES_HOST BAZARR_POSTGRES_PORT BAZARR_POSTGRES_DATABASE BAZARR_POSTGRES_USER BAZARR_POSTGRES_PASSWORD PROWLARR_POSTGRES_HOST PROWLARR_POSTGRES_PORT PROWLARR_POSTGRES_MAIN_DATABASE PROWLARR_POSTGRES_LOG_DATABASE PROWLARR_POSTGRES_USER PROWLARR_POSTGRES_PASSWORD RADARR_POSTGRES_HOST RADARR_POSTGRES_PORT RADARR_POSTGRES_MAIN_DATABASE RADARR_POSTGRES_LOG_DATABASE RADARR_POSTGRES_USER RADARR_POSTGRES_PASSWORD RADARR4K_POSTGRES_HOST RADARR4K_POSTGRES_PORT RADARR4K_POSTGRES_MAIN_DATABASE RADARR4K_POSTGRES_LOG_DATABASE RADARR4K_POSTGRES_USER RADARR4K_POSTGRES_PASSWORD SONARR_POSTGRES_HOST SONARR_POSTGRES_PORT SONARR_POSTGRES_MAIN_DATABASE SONARR_POSTGRES_LOG_DATABASE SONARR_POSTGRES_USER SONARR_POSTGRES_PASSWORD SONARR4K_POSTGRES_HOST SONARR4K_POSTGRES_PORT SONARR4K_POSTGRES_MAIN_DATABASE SONARR4K_POSTGRES_LOG_DATABASE SONARR4K_POSTGRES_USER SONARR4K_POSTGRES_PASSWORD LIDARR_POSTGRES_HOST LIDARR_POSTGRES_PORT LIDARR_POSTGRES_MAIN_DATABASE LIDARR_POSTGRES_LOG_DATABASE LIDARR_POSTGRES_USER LIDARR_POSTGRES_PASSWORD ENABLE_TINYMEDIAMANAGER ENABLE_RECYCLARR ENABLE_FLARESOLVERR ENABLE_TIDARR ENABLE_SEERR STACKARR_CONFIGURE_SEERR ENABLE_PULSARR ENABLE_TRACEARR STACKARR_MOVIE_PROFILE_PRESET STACKARR_MOVIE_4K_PROFILE_PRESET STACKARR_TV_PROFILE_PRESET STACKARR_TV_4K_PROFILE_PRESET STACKARR_MUSIC_PROFILE_PRESET STACKARR_MOVIE_DEFAULT_PROFILE STACKARR_MOVIE_4K_DEFAULT_PROFILE STACKARR_TV_DEFAULT_PROFILE STACKARR_TV_4K_DEFAULT_PROFILE STACKARR_MUSIC_DEFAULT_PROFILE ENABLE_BACKUP STACKARR_API_KEY STACKARR_DOCKER_CONTEXT USERNAME PASSWORD USER_EMAIL TRANSMISSION_URL QBITTORRENT_URL PROWLARR_URL RADARR_URL RADARR_4K_URL RADARR4K_URL SONARR_URL SONARR_4K_URL SONARR4K_URL LIDARR_URL BAZARR_URL SEERR_URL PULSARR_URL TRACEARR_URL PLEX_URL JELLYFIN_URL TINYMEDIAMANAGER_URL FLARESOLVERR_URL TRANSMISSION_IMAGE QBITTORRENT_IMAGE RADARR_IMAGE SONARR_IMAGE PROWLARR_IMAGE BAZARR_IMAGE SEERR_IMAGE RECYCLARR_IMAGE FLARESOLVERR_IMAGE LIDARR_IMAGE TIDARR_IMAGE TINYMEDIAMANAGER_IMAGE TRANSMISSION_BIND_IP TRANSMISSION_TORRENT_PORT QBITTORRENT_BIND_IP QBITTORRENT_WEBUI_PORT QBITTORRENT_TORRENT_PORT PLEX_IMAGE PLEX_DOCKER_PORT JELLYFIN_IMAGE JELLYFIN_DOCKER_PORT STACKARR_WEB_ENABLED STACKARR_IMAGE STACKARR_BIND_IP STACKARR_WEB_PORT STACKARR_TELEMETRY_FEATURE_ENABLED STACKARR_TELEMETRY_ENABLED STACKARR_TELEMETRY_ENDPOINT STACKARR_TELEMETRY_CHANNEL STACKARR_TELEMETRY_INGEST_KEY PULSARR_IMAGE SEERR_BIND_IP PULSARR_BIND_IP PULSARR_PORT PULSARR_AUTHENTICATION_METHOD PULSARR_COOKIE_SECURED PREFERRED_TORRENT_CLIENT BACKUP_ROOT BACKUP_STAGING_ROOT BACKUP_TIME BACKUP_SCHEDULE BACKUP_WEEKDAY BACKUP_RETENTION_COUNT BACKUP_ENCRYPTION ENABLE_SCHEDULED_UPDATES UPDATE_TIME UPDATE_WEEKDAY DOWNLOAD_INCOMPLETE_NAME DOWNLOAD_COMPLETE_NAME RADARR_CATEGORY RADARR_4K_CATEGORY SONARR_CATEGORY SONARR_4K_CATEGORY LIDARR_CATEGORY PLEX_BACKUP_MODE CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_ZONE_ID CLOUDFLARED_TUNNEL_NAME CLOUDFLARED_TUNNEL_ID CLOUDFLARED_METRICS_PORT CLOUDFLARED_BIN CLOUDFLARED_TOKEN_FILE CLOUDFLARED_KEEP_LAN CLOUDFLARE_ROUTE_MANAGED CLOUDFLARE_TUNNEL_ROUTES CLOUDFLARE_ACCESS_ENABLED CLOUDFLARE_ACCESS_ALLOWED_EMAILS CLOUDFLARE_ACCESS_SESSION_DURATION SEERR_ORIGIN_URL STACKARR_SERVICE_URL_MODE STACKARR_SERVICE_URL_SCHEME STACKARR_SERVICE_URL_HOST_SUFFIX STACKARR_UNIFY_SERVICE_URLS
     export STACKARR_PG_BACKUP_ENABLED STACKARR_PG_BACKUP_URL STACKARR_PG_BACKUP_RETENTION_COUNT STACKARR_PG_BACKUP_SCHEDULE STACKARR_PG_BACKUP_TIME STACKARR_PG_BACKUP_WEEKDAY STACKARR_PG_BACKUP_TIMEZONE
     export STACKARR_PG_BACKUP_SOURCE_HOST STACKARR_PG_BACKUP_SOURCE_PORT STACKARR_PG_BACKUP_SOURCE_INSTANCE_ID STACKARR_PG_BACKUP_SOURCE_CLIENT_BIN STACKARR_PG_BACKUP_SOURCE_CLIENT_MAJOR STACKARR_PG_BACKUP_SOURCE_USER STACKARR_PG_BACKUP_SOURCE_PASSWORD STACKARR_PG_BACKUP_SOURCE_TLS_MODE STACKARR_PG_BACKUP_SOURCE_TLS_ROOT_CERT STACKARR_PG_BACKUP_SOURCE_EXCLUSIONS
@@ -1336,7 +1352,6 @@ load_env() {
     export ENABLE_AGREGARR AGREGARR_URL AGREGARR_API_KEY AGREGARR_IMAGE AGREGARR_BIND_IP AGREGARR_PORT AGREGARR_PLACEHOLDER_FOLDER
     export IMMICH_URL IMMICH_API_KEY IMMICH_SERVER_IMAGE IMMICH_MACHINE_LEARNING_IMAGE IMMICH_BIND_IP IMMICH_WEB_PORT IMMICH_CONTAINER_PORT IMMICH_UPLOAD_LOCATION IMMICH_EXTERNAL_LIBRARY_LOCATION IMMICH_VERSION IMMICH_DB_USERNAME IMMICH_DB_PASSWORD IMMICH_DB_DATABASE_NAME IMMICH_DB_VECTOR_EXTENSION
     export GAMES_ROOT ROMM_URL ROMM_API_KEY ROMM_IMAGE ROMM_DB_IMAGE ROMM_BIND_IP ROMM_WEB_PORT ROMM_CONTAINER_PORT ROMM_WEB_SERVER_CONCURRENCY ROMM_LIBRARY_ROOT ROMM_ASSETS_ROOT ROMM_CONFIG_ROOT ROMM_RESOURCES_ROOT ROMM_REDIS_DATA_ROOT ROMM_REDIS_HOST ROMM_REDIS_PORT ROMM_ENABLE_RESCAN_ON_FILESYSTEM_CHANGE ROMM_RESCAN_ON_FILESYSTEM_CHANGE_DELAY ROMM_DB_DATA_LOCATION ROMM_DB_DRIVER ROMM_DB_HOST ROMM_DB_PORT ROMM_DB_NAME ROMM_DB_USER ROMM_DB_PASSWORD ROMM_DB_ROOT_PASSWORD ROMM_DB_QUERY_JSON ROMM_AUTH_SECRET_KEY ROMM_AUTO_CONFIGURE ROMM_ADMIN_USERNAME ROMM_ADMIN_EMAIL ROMM_ADMIN_PASSWORD ROMM_IGDB_CLIENT_ID ROMM_IGDB_CLIENT_SECRET ROMM_MOBYGAMES_API_KEY ROMM_SCREENSCRAPER_USER ROMM_SCREENSCRAPER_PASSWORD ROMM_RETROACHIEVEMENTS_API_KEY ROMM_REFRESH_RETROACHIEVEMENTS_CACHE_DAYS ROMM_STEAMGRIDDB_API_KEY ROMM_HASHEOUS_API_ENABLED ROMM_PLAYMATCH_API_ENABLED ROMM_LAUNCHBOX_API_ENABLED ROMM_FLASHPOINT_API_ENABLED ROMM_HLTB_API_ENABLED ROMM_TGDB_API_ENABLED ROMM_ENABLE_SCHEDULED_UPDATE_LAUNCHBOX_METADATA ROMM_SCHEDULED_UPDATE_LAUNCHBOX_METADATA_CRON
-    export ROMM_STEAM_LIBRARY_ENABLED ROMM_STEAM_MAC_LIBRARY_ROOT ROMM_STEAM_WINDOWS_LIBRARY_ROOT ROMM_STEAM_LINUX_LIBRARY_ROOT
     export ENABLE_QUESTARR QUESTARR_URL QUESTARR_APP_URL QUESTARR_ALLOWED_ORIGINS QUESTARR_IMAGE QUESTARR_BIND_IP QUESTARR_WEB_PORT QUESTARR_CONTAINER_PORT QUESTARR_DATA_ROOT QUESTARR_LIBRARY_ROOT QUESTARR_SQLITE_DB_PATH QUESTARR_JWT_SECRET QUESTARR_IGDB_CLIENT_ID QUESTARR_IGDB_CLIENT_SECRET QUESTARR_ROMM_IMPORT_ENABLED QUESTARR_ROMM_TRANSFER_MODE QUESTARR_ROMM_DOWNLOAD_ROOT QUESTARR_ROMM_LIBRARY_ROOT QUESTARR_ROMM_LIBRARY_MOUNT_MODE QUESTARR_ROMM_CLAMAV_ENABLED QUESTARR_ROMM_CLAMAV_HOST QUESTARR_ROMM_CLAMAV_PORT QUESTARR_ROMM_IMPORT_LIMIT
     export ENABLE_YOUTARR YOUTARR_URL YOUTARR_API_KEY YOUTARR_IMAGE YOUTARR_DB_IMAGE YOUTARR_BIND_IP YOUTARR_WEB_PORT YOUTARR_CONTAINER_PORT YOUTARR_OUTPUT_ROOT YOUTARR_CONFIG_ROOT YOUTARR_JOBS_ROOT YOUTARR_IMAGES_ROOT YOUTARR_DB_HOST YOUTARR_DB_PORT YOUTARR_DB_NAME YOUTARR_DB_USER YOUTARR_DB_PASSWORD YOUTARR_DB_ROOT_PASSWORD YOUTARR_LOGIN_ENABLED YOUTARR_ADMIN_USERNAME YOUTARR_ADMIN_PASSWORD YOUTARR_TRUST_PROXY YOUTARR_LOG_LEVEL YOUTARR_PLEX_URL
     export TRACEARR_URL TRACEARR_API_KEY TRACEARR_IMAGE TRACEARR_BIND_IP TRACEARR_PORT TRACEARR_DB_PASSWORD TRACEARR_POSTGRES_DATABASE TRACEARR_POSTGRES_USER TRACEARR_POSTGRES_PASSWORD TRACEARR_DATABASE_URL TRACEARR_JWT_SECRET TRACEARR_COOKIE_SECRET TRACEARR_LOG_LEVEL TRACEARR_CORS_ORIGIN
@@ -1346,6 +1361,20 @@ load_env() {
     eval "$endpoint_exports"
     export PULSARR_API_KEY BOOKORBIT_TOKEN BAZARR_API_KEY TINYMEDIAMANAGER_API_KEY TIDARR_URL TIDARR_API_KEY
     export TRANSMISSION_PASSWORD QBITTORRENT_PASSWORD PROWLARR_PASSWORD RADARR_PASSWORD RADARR4K_PASSWORD SONARR_PASSWORD SONARR4K_PASSWORD LIDARR_PASSWORD BAZARR_PASSWORD PULSARR_PASSWORD BOOKORBIT_PASSWORD TINYMEDIAMANAGER_PASSWORD
+    # Legacy commands must not acquire a Node dependency merely by loading env.
+    # The shared layout needs the canonical path resolver before configurators run.
+    if [[ "${MEDIA_PATH_LAYOUT:-legacy}" == shared ]]; then
+        local media_path_exports
+        media_path_exports="$(node "$ROOT_DIR/scripts/media-paths.cjs" exports)" || fail 'Invalid media path layout'
+        eval "$media_path_exports"
+    elif [[ "$MEDIA_PATH_LAYOUT" == legacy ]]; then
+        # Do not reuse exported shared paths after a legacy rollback or reload.
+        export CONTAINER_MEDIA_ROOT=/media CONTAINER_MOVIES_ROOT=/movies CONTAINER_TV_ROOT=/tv
+        export CONTAINER_DOWNLOADS_ROOT=/downloads CONTAINER_TORRENT_ARCHIVE_ROOT=/torrent-archive
+        export CONTAINER_TDARR_MEDIA_ROOT=/media CONTAINER_TDARR_CACHE_ROOT=/temp
+    else
+        fail 'Invalid media path layout'
+    fi
 }
 
 write_compose_env_file() {
@@ -1368,7 +1397,7 @@ from pathlib import Path
 target = Path(sys.argv[1])
 include = re.compile(
     r"^(POSTGRES_(DEPLOYMENT_MODE|HOST|PORT)|REDIS_(DEPLOYMENT_MODE|HOST|PORT))$|"
-    r"^(APP_ROOT|CONFIG_ROOT|STATE_ROOT|LOG_ROOT|MEDIA_ROOT|MUSIC_ROOT|DOWNLOADS_ROOT|TORRENT_ARCHIVE_ROOT|BOOKS_ROOT|GAMES_ROOT|BACKUP_ROOT|BACKUP_STAGING_ROOT|"
+    r"^(PRIVACY_PROVIDER|APP_ROOT|CONFIG_ROOT|STATE_ROOT|LOG_ROOT|MEDIA_ROOT|MEDIA_PATH_LAYOUT|CONTAINER_.*|MUSIC_ROOT|DOWNLOADS_ROOT|TORRENT_ARCHIVE_ROOT|BOOKS_ROOT|GAMES_ROOT|BACKUP_ROOT|BACKUP_STAGING_ROOT|"
     r"COMPOSE_PROJECT_NAME|TIMEZONE|PUID|PGID|USERNAME|PASSWORD|USER_EMAIL|PREFERRED_TORRENT_CLIENT|"
     r"STACKARR_.*|ENABLE_.*|PLEX_.*|JELLYFIN_.*|BOOKORBIT_.*|IMMICH_.*|ROMM_.*|QUESTARR_.*|YOUTARR_.*|DATABASE_.*|SEERR_.*|PULSARR_.*|TDARR_.*|MAINTAINERR_.*|CLEANUPARR_.*|MOSQUITTO_.*|HOMEASSISTANT_.*|FRIGATE_.*|AGREGARR_.*|TRACEARR_.*|BAZARR_.*|"
     r"PROWLARR_.*|RADARR.*|SONARR.*|LIDARR_.*|TIDARR_.*|TINYMEDIAMANAGER_.*|"
@@ -2241,7 +2270,19 @@ remove_inactive_torrent_client_container() {
     local inactive
 
     inactive="$(inactive_torrent_client)"
+    prune_disabled_service_cloudflare_route "$inactive"
     stackarr_compose --profile "$inactive" rm -f -s "$inactive" >/dev/null 2>&1 || true
+}
+
+prune_disabled_service_cloudflare_route() {
+    local service="$1"
+    # The host CLI, not the app container, owns remote cleanup. Failure holds
+    # container removal and leaves the configured route for recovery.
+    if [[ -n "${CLOUDFLARE_TUNNEL_ROUTES:-}" ]]; then
+        [[ -f "$STACKARR_REPO_ROOT/stackarr/scripts/cloudflare.sh" ]] || fail "Cloudflare host CLI missing; cannot confirm cleanup for disabled $service"
+        "$STACKARR_REPO_ROOT/stackarr/scripts/cloudflare.sh" routes prune-disabled "$service" || fail "Cloudflare route cleanup incomplete for disabled $service"
+        load_env
+    fi
 }
 
 remove_disabled_optional_containers() {
@@ -2249,6 +2290,7 @@ remove_disabled_optional_containers() {
 
     for service in movies tv radarr4k sonarr4k bazarr lidarr bookorbit immich romm questarr youtarr tinymediamanager recyclarr flaresolverr tidarr seerr pulsarr tdarr maintainerr cleanuparr mosquitto homeassistant frigate agregarr tracearr; do
         if ! optional_service_enabled "$service"; then
+            prune_disabled_service_cloudflare_route "$service"
             stackarr_compose --profile "$service" rm -f -s "$service" >/dev/null 2>&1 || true
         fi
     done
@@ -2479,7 +2521,10 @@ prepare_compose_runtime_file() {
         cp "$agregarr_guard_source" "$agregarr_guard_target"
     fi
     chmod 0644 "$agregarr_guard_target"
-    prepare_storage_compose_override "$project_dir" "$source_file"
+    if [[ "${MEDIA_PATH_LAYOUT:-legacy}" == shared ]]; then
+        node "$ROOT_DIR/scripts/media-paths.cjs" compose "$compose_file" || fail 'Cannot generate media mounts'
+    fi
+    prepare_storage_compose_override "$project_dir" "$compose_file"
     if [[ "${POSTGRES_DEPLOYMENT_MODE:-managed}" != managed || "${REDIS_DEPLOYMENT_MODE:-managed}" != managed || "${YOUTARR_DATABASE_DEPLOYMENT_MODE:-managed}" != managed ]]; then
         local rendered endpoint_override="$project_dir/database-endpoints-override.yml"
         rendered="$(docker compose --project-name "${COMPOSE_PROJECT_NAME:-stackarr}" --project-directory "$project_dir" -f "$compose_file" --profile '*' config --format json)" || fail 'Cannot render managed database topology'
@@ -2559,21 +2604,26 @@ migrate_legacy_image_volumes() {
 }
 
 stackarr_compose() {
-    local project_dir compose_file argument migrate_volumes=false
+    local project_dir compose_file argument migrate_volumes=false check_mounts=false
     local storage_args=()
 
     configure_docker_environment
     for argument in "$@"; do
         if [[ "$argument" == up || "$argument" == create ]]; then
             migrate_volumes=true
-            break
+            check_mounts=true
+        elif [[ "$argument" == run ]]; then
+            check_mounts=true
         fi
     done
-    if [[ "$migrate_volumes" == true ]]; then
+    if [[ "$check_mounts" == true ]]; then
         # Read-only Compose commands (including restore's ps probe) must not
         # mistake a retained archive tree for an attempted bind cutover.
         stackarr_storage_guard
         stackarr_verify_legacy_compose_mounts
+        if [[ "${MEDIA_PATH_LAYOUT:-legacy}" == shared ]]; then
+            node "$ROOT_DIR/scripts/media-paths.cjs" activate-new || fail 'Media path migration is required before applying mounts'
+        fi
     fi
     prepare_compose_runtime_file
     project_dir="$(stackarr_compose_project_dir)"
@@ -2586,11 +2636,66 @@ stackarr_compose() {
     fi
 
 
-    if [[ "$migrate_volumes" == true ]]; then
+    # Controller replacement must retain private sockets. Database bootstrap
+    # stays independent of the workload model and provider provisioning.
+    local privacy_action='' privacy_target=false skip_profile=false
+    for argument in "$@"; do
+        if [[ "$skip_profile" == true ]]; then skip_profile=false; continue; fi
+        case "$argument" in
+            --profile) skip_profile=true ;;
+            --profile=*) ;;
+            up|create|run|pull|config|down|start|restart) privacy_action="$argument"; break ;;
+            *) break ;;
+        esac
+    done
+    if [[ -n "$privacy_action" ]]; then
+        for argument in "$@"; do
+            case "$argument" in
+                transmission|qbittorrent|prowlarr|flaresolverr|warp|gluetun|sidecar|vpn|vpn-node|privacy-gateway) privacy_target=true ;;
+            esac
+        done
+        case "${!#}" in
+            database|database-init) ;;
+            *) if [[ "$privacy_action" != start && "$privacy_action" != restart ]]; then privacy_target=true; fi ;;
+        esac
+    fi
+    if [[ -n "$privacy_action" && "$privacy_target" == true ]]; then
+        if [[ -f "${STATE_ROOT:-}/warp-routing-active/compose.json" && "$check_mounts" == true ]]; then
+            fail 'Existing custom VPN routing detected. Migrate it before applying managed routing.'
+        fi
+        if [[ "${PRIVACY_PROVIDER:-off}" != off ]]; then
+            [[ "$*" != *warp-manual* ]] || fail 'Do not start standalone WARP while managed privacy is configured.'
+            # Compose start/restart reuses an old network without applying the
+            # current model. Reconcile the named service and its dependencies.
+            if [[ "$privacy_action" == start || "$privacy_action" == restart ]]; then
+                case "${!#}" in
+                    transmission|qbittorrent|prowlarr|flaresolverr)
+                        stackarr_compose up -d --force-recreate "${!#}"
+                        return $? ;;
+                    *) fail 'Run stackarr up to reconcile the VPN before restarting apps.' ;;
+                esac
+            fi
+            # shellcheck source=privacy.sh
+            source "$ROOT_DIR/lib/privacy.sh"
+            privacy_compose "$project_dir" "$compose_file" "$privacy_action" "$@" || return 1
+            return 0
+        fi
+    fi
+
+    # Starting the standalone VPN must not stop unrelated legacy app containers
+    # to migrate their image volumes. Keep the normal storage checks above.
+    if [[ "$migrate_volumes" == true && "$*" != '--profile warp-manual up -d --pull never warp' ]]; then
         migrate_legacy_image_volumes
     fi
 
-    docker compose \
+    local controller_wrapper=() seen_up=false
+    for argument in "$@"; do
+        [[ "$argument" != up ]] || seen_up=true
+    done
+    if [[ "$seen_up" == true && "${!#}" == stackarr ]]; then
+        controller_wrapper=(node "$ROOT_DIR/scripts/controller-upgrade.cjs" "${COMPOSE_PROJECT_NAME:-stackarr}")
+    fi
+    ${controller_wrapper[@]+"${controller_wrapper[@]}"} docker compose \
         --project-name "${COMPOSE_PROJECT_NAME:-stackarr}" \
         --project-directory "$project_dir" \
         -f "$compose_file" \

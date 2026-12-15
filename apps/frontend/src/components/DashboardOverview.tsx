@@ -51,7 +51,7 @@ export function DashboardOverview({ metrics }: { metrics: StackMetrics }) {
   );
 }
 
-export function StorageOverview({ metrics }: { metrics: StackMetrics }) {
+export function StorageOverview({ metrics }: { metrics: Pick<StackMetrics, 'disks'> }) {
   const mounted = metrics.disks.filter((disk) => disk.mountPoint !== null);
   const measurable = mounted.filter((disk) => disk.totalSpace !== null && disk.freeSpace !== null);
   const total = measurable.reduce((sum, disk) => sum + (disk.totalSpace ?? 0), 0);
@@ -59,10 +59,19 @@ export function StorageOverview({ metrics }: { metrics: StackMetrics }) {
   const used = Math.max(0, total - free);
 
   return (
-    <Panel
-      title="Storage"
-      description="Filesystem free space on mounted drives; Finder may include reclaimable space in Available"
-    >
+    <details className={styles.storageAccordion}>
+      <summary className={styles.storageAccordionSummary}>
+        <strong>Storage</strong>
+        <span>
+          {measurable.length > 0
+            ? `${formatBinaryBytes(free)} available of ${formatBinaryBytes(total)}`
+            : 'Capacity unavailable'}{' '}
+          · {mounted.length} mounted drives
+        </span>
+      </summary>
+      <p className={styles.storageNote}>
+        Filesystem free space on mounted drives; Finder may include reclaimable space in Available.
+      </p>
       <div className={styles.storageSummary}>
         <div>
           <span>Total capacity</span>
@@ -82,7 +91,7 @@ export function StorageOverview({ metrics }: { metrics: StackMetrics }) {
         </div>
       </div>
       <StorageVolumes disks={metrics.disks} />
-    </Panel>
+    </details>
   );
 }
 

@@ -61,6 +61,36 @@
   margin-top: 12px;
 }
 
+.storageAccordion {
+  padding: 16px;
+  border: 1px solid var(--borderColor);
+  border-radius: 18px;
+  background: var(--glass-subtle);
+}
+
+.storageAccordionSummary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.storageAccordionSummary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.storageAccordionSummary span,
+.storageNote {
+  color: var(--mutedTextColor);
+}
+
+.storageNote {
+  font-size: 12px;
+}
+
 .storageSummary {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

@@ -1,11 +1,9 @@
 {
   "name": "@stackarr/core",
-  "version": "0.3.0-alpha.25",
-  "dependencies": {
-    "socket.io-client": "^4.8.4"
-  },
+  "version": "0.3.0-alpha.30",
   "devDependencies": {
     "@types/node": "^26.6.6",
+    "@types/pg": "8.23.1",
     "typescript": "^6.0.3"
   },
   "exports": {
@@ -16,5 +14,9 @@
   "scripts": {
     "typecheck": "tsc --noEmit"
   },
-  "type": "module"
+  "type": "module",
+  "dependencies": {
+    "pg": "8.23.1",
+    "socket.io-client": "^4.8.4"
+  }
 }

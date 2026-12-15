@@ -286,13 +286,12 @@ test('disconnect containment is project-scoped and disables restarts before stop
   }
 });
 
-test('guarded Compose retains normal restart policy and carries proof policy into controller and worker', () => {
+test('guarded Compose disables daemon restarts and carries proof policy into controller and worker', () => {
   const { dir, file } = fixture();
   try {
     const config = control.composeOverride(file, path.join(root, 'stackarr/docker-compose.yml'));
     assert.ok(Object.keys(config.services).length > 20);
-    for (const [name, service] of Object.entries(config.services) as [string, { restart: string }][])
-      assert.equal(service.restart, ['image-cleanup', 'app-updater'].includes(name) ? 'no' : 'unless-stopped');
+    for (const service of Object.values(config.services) as { restart: string }[]) assert.equal(service.restart, 'no');
     for (const name of ['stackarr', 'app-updater']) {
       assert.equal(config.services[name].environment.STACKARR_STORAGE_POLICY, file);
       assert.equal(config.services[name].volumes[0].read_only, true);
@@ -393,7 +392,7 @@ test('wrong pinned identity and confirmed unsafe state stop without grace', () =
   assert.equal(stops, 3);
 });
 
-test('recovery Compose policy replaces containment restart=no without changing maintenance policy', () => {
+test('guarded Compose preserves containment restart=no until explicit recovery', () => {
   const { dir, file } = fixture();
   try {
     const calls: string[][] = [];
@@ -403,7 +402,7 @@ test('recovery Compose policy replaces containment restart=no without changing m
     });
     assert.deepEqual(calls[1], ['update', '--restart=no', 'fixture-controller']);
     const desired = control.composeOverride(file, path.join(root, 'stackarr/docker-compose.yml'));
-    assert.equal(desired.services.stackarr.restart, 'unless-stopped');
+    assert.equal(desired.services.stackarr.restart, 'no');
     assert.equal(desired.services['app-updater'].restart, 'no');
     assert.equal(desired.services['image-cleanup'].restart, 'no');
     // Recovery must recreate/reconcile from generated Compose; stopProject itself never starts.

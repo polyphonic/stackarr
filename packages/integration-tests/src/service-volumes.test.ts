@@ -147,7 +147,7 @@ const services = [
 
 test('managed binds map host sources, exclude disabled app mounts, foreign projects, named volumes and temporary cards', () => {
   const env = {
-    MEDIA_ROOT: '/Volumes/Media',
+    MEDIA_ROOT: '/Volumes/Library',
     BACKUP_ROOT: '/Volumes/Archive/backups',
     CONFIG_ROOT: '/host/config',
     ROMM_LIBRARY_ROOT: '/Volumes/SD-Card/games'

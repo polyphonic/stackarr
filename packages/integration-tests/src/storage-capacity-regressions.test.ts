@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -10,6 +11,71 @@ const require = createRequire(import.meta.url);
 const capacityPath = require.resolve('../../../stackarr/scripts/storage-capacity.cjs');
 const capacity = require(capacityPath);
 const scratch = () => fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), 'capacity-regression-'));
+
+async function fixtureRequest(bridge: string) {
+  for (let i = 0; i < 30; i++) {
+    const names = fs.readdirSync(bridge).filter((v) => v.endsWith('.request'));
+    if (names.length === 1) {
+      try {
+        return { name: names[0], request: JSON.parse(fs.readFileSync(path.join(bridge, names[0]), 'utf8')) };
+      } catch (error) {
+        // Creation can precede completion of the asynchronous request write.
+        if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('Timed out waiting for the fixture request');
+}
+
+test('capacity worker batches only independent, already pending challenges for the same policy', () => {
+  const dir = scratch();
+  try {
+    const policy = path.join(dir, 'storage-policy.json');
+    fs.writeFileSync(policy, '{}');
+    const digest = createHash('sha256').update('{}').digest('hex');
+    const base = path.join(dir, 'storage-bridge');
+    fs.mkdirSync(base);
+    function request(letter: string, binding = digest) {
+      const nonce = letter.repeat(32);
+      const file = path.join(base, `${nonce}.request`);
+      fs.writeFileSync(file, JSON.stringify({ nonce, digest: binding, at: Date.now(), operation: 'capacity-report' }));
+      return file;
+    }
+    const a = request('a');
+    const b = request('b');
+    request('c', '0'.repeat(64));
+    let scans = 0;
+    capacity.runRequest(policy, a, () => {
+      scans++;
+      request('d');
+      return { roots: [], entries: [], issues: [] };
+    });
+    assert.equal(scans, 1);
+    for (const file of [a, b]) {
+      const reply = JSON.parse(fs.readFileSync(file.replace('.request', '.response'), 'utf8'));
+      assert.equal(reply.nonce, path.basename(file, '.request'));
+      assert.equal(reply.digest, digest);
+      assert.equal(reply.ready, true);
+    }
+    assert.equal(fs.readdirSync(base).filter((f) => f.endsWith('.response')).length, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('proof fixture waits for a complete asynchronously written request', async () => {
+  const dir = scratch();
+  const file = path.join(dir, 'fixture.request');
+  fs.writeFileSync(file, '');
+  const writer = setTimeout(() => fs.writeFileSync(file, '{"nonce":"fixture"}'), 30);
+  try {
+    assert.deepEqual(await fixtureRequest(dir), { name: 'fixture.request', request: { nonce: 'fixture' } });
+  } finally {
+    clearTimeout(writer);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('missing child gets only a stable, independently inspected enclosing mount, never capacity', () => {
   const dir = scratch();
@@ -261,23 +327,7 @@ for (const mutation of ['nonce', 'digest', 'stale', 'future', 'policy-change', '
       const bridge = path.join(dir, 'storage-bridge');
       fs.mkdirSync(bridge);
       const result = readHostCapacityReport(file, 1000);
-      let names: string[] = [];
-      let request: { nonce: string; digest: string; at: number } | undefined;
-      for (let i = 0; i < 30; i++) {
-        names = fs.readdirSync(bridge).filter((v) => v.endsWith('.request'));
-        if (names.length === 1) {
-          try {
-            request = JSON.parse(fs.readFileSync(path.join(bridge, names[0]), 'utf8'));
-            break;
-          } catch (error) {
-            if (!(error instanceof SyntaxError)) throw error;
-            // The producer creates the request before filling its JSON payload.
-          }
-        }
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-      assert.equal(names.length, 1);
-      assert.ok(request, 'request payload must become readable before the deadline');
+      const { name, request } = await fixtureRequest(bridge);
       const reply: any = {
         nonce: request.nonce,
         digest: request.digest,
@@ -294,7 +344,7 @@ for (const mutation of ['nonce', 'digest', 'stale', 'future', 'policy-change', '
       if (mutation === 'policy-change') fs.writeFileSync(file, '{"changed":true}');
       if (mutation === 'injected-path') reply.entries[0].path = '/unrelated-sd';
       if (mutation === 'duplicate') reply.entries.push(reply.entries[0]);
-      fs.writeFileSync(path.join(bridge, names[0].replace('.request', '.response')), JSON.stringify(reply));
+      fs.writeFileSync(path.join(bridge, name.replace('.request', '.response')), JSON.stringify(reply));
       assert.equal(await result, null);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

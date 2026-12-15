@@ -6,10 +6,17 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT_DIR/lib/common.sh"
 
 print_header "Stackarr Up"
+unset STACKARR_BOOT_DATABASE_READY
+if [[ "${STACKARR_RUN_SOURCE:-}" == startup ]]; then
+    wait_for_docker_runtime "${STACKARR_DOCKER_WAIT_SECONDS:-600}"
+fi
 load_env
 wait_for_stackarr_storage
 if [[ "${STACKARR_RUN_SOURCE:-}" == "startup" ]]; then
-    wait_for_docker_runtime "${STACKARR_DOCKER_WAIT_SECONDS:-600}"
+    # Login only recovers existing IDs. Never apply a new Compose model here.
+    export STACKARR_COMPOSE_PROJECT_DIR="$(stackarr_compose_project_dir)"
+    "$ROOT_DIR/scripts/startup-existing.sh"
+    exit 0
 else
     ensure_docker_runtime
 fi

@@ -64,6 +64,7 @@ export type CloudflareTunnelRoute = {
   hostname: string;
   service: string;
   access?: boolean;
+  policy_id?: string;
 };
 
 export function getCloudflareRoutesAction() {
@@ -214,8 +215,10 @@ function normalizeCloudflareTunnelRoutes(routes: unknown[]): CloudflareTunnelRou
 
     seen.add(hostname);
     const access = normalizeCloudflareRouteAccess(item.access, service);
+    const policy_id =
+      typeof item.policy_id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(item.policy_id) ? item.policy_id : undefined;
 
-    normalized.push({ hostname, service, access });
+    normalized.push({ hostname, service, access, ...(policy_id ? { policy_id } : {}) });
   }
 
   return normalized;

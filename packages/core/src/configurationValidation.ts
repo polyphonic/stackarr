@@ -2,7 +2,13 @@ import * as nodeCrypto from 'node:crypto';
 import path from 'node:path';
 import { validateTorrentArchiveRoot } from './archiveRootValidation';
 import { projectDatabaseEndpoints } from './databaseEndpoints';
-import { mergeEditableEnv, protectedEnvConfigChanged, redactEnv, type StackarrEnv } from './env';
+import {
+  isManagedTracearrPostgresUrl,
+  mergeEditableEnv,
+  protectedEnvConfigChanged,
+  redactEnv,
+  type StackarrEnv
+} from './env';
 import { accountUsernameValidationError, portablePasswordValidationError } from './passwordPolicy';
 import { validatePostgresBackupConfig } from './postgresBackup';
 
@@ -478,15 +484,18 @@ export function withGeneratedOptionalSecrets(config: StackarrEnv, current: Stack
       unredactedConfigValue('TRACEARR_POSTGRES_PASSWORD') ||
       current.TRACEARR_POSTGRES_PASSWORD ||
       next.TRACEARR_DB_PASSWORD;
+    const requestedTracearrDatabaseUrl = unredactedConfigValue('TRACEARR_DATABASE_URL');
+    const tracearrDatabaseUrl = requestedTracearrDatabaseUrl || current.TRACEARR_DATABASE_URL;
     next.TRACEARR_DATABASE_URL =
-      ['external', 'independent'].includes(config.POSTGRES_DEPLOYMENT_MODE || current.POSTGRES_DEPLOYMENT_MODE) &&
-      (unredactedConfigValue('TRACEARR_DATABASE_URL') || current.TRACEARR_DATABASE_URL)
-        ? unredactedConfigValue('TRACEARR_DATABASE_URL') || current.TRACEARR_DATABASE_URL
-        : buildPostgresUrl(
+      !['external', 'independent'].includes(config.POSTGRES_DEPLOYMENT_MODE || current.POSTGRES_DEPLOYMENT_MODE) &&
+      (!requestedTracearrDatabaseUrl || requestedTracearrDatabaseUrl === current.TRACEARR_DATABASE_URL) &&
+      isManagedTracearrPostgresUrl(current.TRACEARR_DATABASE_URL, current)
+        ? buildPostgresUrl(
             next.TRACEARR_POSTGRES_USER || 'tracearr',
             next.TRACEARR_POSTGRES_PASSWORD,
             next.TRACEARR_POSTGRES_DATABASE || 'tracearr'
-          );
+          )
+        : tracearrDatabaseUrl;
     next.TRACEARR_JWT_SECRET =
       unredactedConfigValue('TRACEARR_JWT_SECRET') ||
       current.TRACEARR_JWT_SECRET ||

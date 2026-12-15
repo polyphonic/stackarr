@@ -1,6 +1,6 @@
 import { plexGet } from '../clients/plex';
 import { serviceApiKey } from '../clients/serviceConfig';
-import { getStackMetrics } from '../metrics';
+import { hostPerformance } from '../metrics';
 import { getServices } from '../services';
 import { getDockerContainerOverviewAction } from './containers';
 
@@ -74,7 +74,7 @@ export async function getHomelabPerformanceAction(): Promise<HomelabPerformance>
 }
 
 async function dockerOrHostPerformance(services: ReturnType<typeof getServices>): Promise<HomelabPerformance> {
-  const host = getStackMetrics([]).performance;
+  const host = hostPerformance();
   const enabled = services.filter(
     (service) => service.name !== 'stackarr' && service.mode !== 'disabled' && service.experience === 'app'
   );

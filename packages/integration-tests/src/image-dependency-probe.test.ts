@@ -38,7 +38,7 @@ const services = {
       REDIS_PORT: '6379'
     }
   },
-  app: { environment: { STACKARR_DATABASE_MODE: 'app-default' } }
+  stackarr: { environment: { STACKARR_DATABASE_MODE: 'app-default' } }
 };
 const compose = { name: 'stackarr', services };
 const context = (service: string) => ({ service, project: 'stackarr', daemonId: 'daemon-one' });
@@ -62,7 +62,7 @@ test('discovers only known configured dependencies, including Redis alongside PG
     'redis'
   ]);
   assert.deepEqual(requiredEnginesForService({ compose, env, service: 'youtarr', project: 'stackarr' }), ['mariadb']);
-  assert.deepEqual(requiredEnginesForService({ compose, env, service: 'app', project: 'stackarr' }), []);
+  assert.deepEqual(requiredEnginesForService({ compose, env, service: 'stackarr', project: 'stackarr' }), []);
   assert.equal(requiredEnginesForService({ compose, env, service: 'unknown', project: 'stackarr' }), null);
   assert.equal(requiredEnginesForService({ compose, env, service: 'tracearr', project: 'wrong' }), null);
 });
@@ -184,7 +184,7 @@ test('multi-database PG only attests extensions installed at every selected data
     ...compose,
     services: {
       ...services,
-      app: {
+      stackarr: {
         environment: {
           STACKARR_DATABASE_MODE: 'postgres',
           STACKARR_DATABASE_URL: 'postgres://app:private@pg.example:5432/main',
@@ -205,10 +205,10 @@ test('multi-database PG only attests extensions installed at every selected data
       });
     }
   });
-  assert.deepEqual(requiredEnginesForService({ compose: local, env, service: 'app', project: 'stackarr' }), [
+  assert.deepEqual(requiredEnginesForService({ compose: local, env, service: 'stackarr', project: 'stackarr' }), [
     'postgresql'
   ]);
-  assert.deepEqual(await read('postgresql', context('app')), {
+  assert.deepEqual(await read('postgresql', context('stackarr')), {
     engine: 'postgresql',
     version: '9.6.24',
     extensions: [],

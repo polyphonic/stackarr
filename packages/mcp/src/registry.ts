@@ -167,6 +167,7 @@ import {
   validateBackupAction,
   validateSqliteDbAction
 } from '@stackarr/core';
+import { privacyStatus } from '@stackarr/core/privacy';
 import { z } from 'zod';
 import {
   discoverConfigurationAction,
@@ -179,6 +180,7 @@ import {
 } from './configurationControl';
 import { serializeError } from './errors';
 import { jsonContent } from './format';
+import { getWarpVpnSetupStatus } from './tools/warpVpn';
 
 type Handler = (input: any) => Promise<unknown> | unknown;
 type ToolDef = {
@@ -186,6 +188,7 @@ type ToolDef = {
   description: string;
   shape: z.ZodRawShape;
   strictInput?: z.ZodObject<z.ZodRawShape>;
+  localOnly?: boolean;
   handler: Handler;
 };
 const empty = {};
@@ -1038,6 +1041,23 @@ const tools: ToolDef[] = [
     handler: sendTelemetryAction
   },
   {
+    name: 'stackarr_get_privacy_status',
+    description: 'Read configured privacy provider and application attachment. This does not verify public egress.',
+    shape: empty,
+    handler: async () => {
+      const { provider, apps } = await privacyStatus();
+      return { provider, apps };
+    },
+    localOnly: true
+  },
+  {
+    name: 'stackarr_get_warp_vpn_status',
+    description: 'Read local WARP VPN setup. This does not verify the connection or protect P2P applications.',
+    shape: empty,
+    handler: getWarpVpnSetupStatus,
+    localOnly: true
+  },
+  {
     name: 'stackarr_get_cloudflare_access',
     description: 'Get Cloudflare Access allowlist settings and required token permissions.',
     shape: empty,
@@ -1677,7 +1697,7 @@ export function registerStackarrTools(
 
   for (const tool of tools) {
     const meta = enabledTools.get(tool.name);
-    if (!meta) continue;
+    if (!meta || (tool.localOnly && options.caller?.startsWith('mcp-remote:'))) continue;
 
     server.registerTool(
       tool.name,

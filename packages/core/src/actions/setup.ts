@@ -577,6 +577,9 @@ export async function setupMediaServerAction(input: MediaServerSetupInput = {}) 
   if (input.musicDefaultProfile === undefined)
     merged.musicDefaultProfile = musicProfileNameFromPreset(merged.musicProfilePreset);
   if (input.musicRoot === undefined) merged.musicRoot = `${merged.mediaRoot}/Music`;
+  const mediaPathLayout = readEnv().MEDIA_PATH_LAYOUT || 'legacy';
+  if (input.downloadsRoot === undefined && mediaPathLayout === 'shared')
+    merged.downloadsRoot = `${merged.mediaRoot}/Downloads`;
   const plexEnabled = merged.plexInstallMode !== 'disabled';
   const jellyfinEnabled = merged.jellyfinInstallMode !== 'disabled';
   const mediaServerEnabled = plexEnabled || jellyfinEnabled;
@@ -788,6 +791,7 @@ function buildSetupEnv(input: ResolvedMediaServerSetupInput) {
   const rommPlaymatchEnabled = rommPreset === 'twitch' || (rommPreset === 'custom' && input.rommPlaymatchApiEnabled);
   const env: StackarrEnv = {
     MEDIA_ROOT: input.mediaRoot,
+    MEDIA_PATH_LAYOUT: readEnv().MEDIA_PATH_LAYOUT || 'legacy',
     MUSIC_ROOT: input.musicRoot,
     DOWNLOADS_ROOT: input.downloadsRoot,
     TORRENT_ARCHIVE_ROOT: input.torrentArchiveRoot,
@@ -930,10 +934,6 @@ function buildSetupEnv(input: ResolvedMediaServerSetupInput) {
     ROMM_WEB_PORT: '7583',
     ROMM_CONTAINER_PORT: '8080',
     ROMM_LIBRARY_ROOT: rommLibraryRoot,
-    ROMM_STEAM_LIBRARY_ENABLED: 'false',
-    ROMM_STEAM_MAC_LIBRARY_ROOT: '',
-    ROMM_STEAM_WINDOWS_LIBRARY_ROOT: '',
-    ROMM_STEAM_LINUX_LIBRARY_ROOT: '',
     ROMM_ASSETS_ROOT: `${setupDefaultAppRoot}/config/romm/assets`,
     ROMM_CONFIG_ROOT: `${setupDefaultAppRoot}/config/romm/config`,
     ROMM_RESOURCES_ROOT: `${setupDefaultAppRoot}/config/romm/resources`,

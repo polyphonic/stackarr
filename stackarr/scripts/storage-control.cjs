@@ -364,11 +364,23 @@ async function checkGuestAttempt(file, timeout, now) {
   atomic(request, { nonce, digest: hash, at });
   try {
     while (now() - at < timeout) {
-      if (fs.existsSync(response)) {
-        const stat = fs.lstatSync(response);
-        if (!stat.isFile() || stat.size > 1024) break;
-        const reply = JSON.parse(fs.readFileSync(response, 'utf8'));
+      let stat;
+      try {
+        stat = fs.lstatSync(response);
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+      if (stat) {
+        if (!stat.isFile() || stat.size > 1024) throw new Error('Host storage proof denied or invalid; action blocked');
+        let reply;
+        try {
+          reply = JSON.parse(fs.readFileSync(response, 'utf8'));
+        } catch {
+          throw new Error('Host storage proof denied or invalid; action blocked');
+        }
         if (
+          reply !== null &&
+          typeof reply === 'object' &&
           reply.nonce === nonce &&
           reply.digest === hash &&
           digest(file) === hash &&
@@ -385,7 +397,13 @@ async function checkGuestAttempt(file, timeout, now) {
     }
     return false;
   } finally {
-    for (const file of [request, response]) fs.rmSync(file, { force: true });
+    for (const file of [request, response]) {
+      try {
+        fs.rmSync(file, { force: true });
+      } catch {
+        // Never recursively delete an invalid directory or mask proof denial.
+      }
+    }
   }
 }
 // Request a host-checked identity for the exact existing archive ancestor.
@@ -451,13 +469,15 @@ async function checkGuest(file, { timeout = 8000, attempts = 2, now = Date.now }
   for (let attempt = 0; attempt < attempts; attempt++) {
     if (await checkGuestAttempt(file, timeout, now)) return;
   }
-  throw new Error('Host storage proof absent, stale or unavailable; action blocked');
+  throw Object.assign(new Error('Host storage proof absent, stale or unavailable; action blocked'), {
+    code: 'STORAGE_PROOF_ABSENT'
+  });
 }
 function composeOverride(file, source, rendered) {
   const text = fs.readFileSync(source, 'utf8').split(/^volumes:\s*$/m)[0];
   const services = {};
-  for (const match of text.matchAll(/^  ([a-z][a-z0-9-]*):\s*$/gm))
-    services[match[1]] = { restart: ['image-cleanup', 'app-updater'].includes(match[1]) ? 'no' : 'unless-stopped' };
+  // Guarded workloads must never restart ahead of the host's storage proof.
+  for (const match of text.matchAll(/^  ([a-z][a-z0-9-]*):\s*$/gm)) services[match[1]] = { restart: 'no' };
   if (!services.stackarr || !services['app-updater']) throw new Error('Unrecognized Compose service layout');
   if (rendered) {
     for (const [name, service] of Object.entries(rendered.services || {})) {
@@ -598,9 +618,22 @@ if (require.main === module) {
   (async () => {
     const [command, file, arg] = process.argv.slice(2);
     if (!file || !path.isAbsolute(file)) throw new Error('An absolute internal policy path is required');
-    if (command === 'host-check') {
+    if (command === 'boot-check') {
+      const marker = enrollment(file);
+      if (marker?.phase !== 'ready' || marker.project !== arg || policy.readPolicy(file).project !== arg)
+        throw new Error('Storage enrollment does not match boot project');
       checkHost(file);
       await checkGuest(file);
+    } else if (command === 'host-check') {
+      if (process.env.STACKARR_RUN_SOURCE === 'startup') {
+        await require('./storage-startup.cjs').waitForStorageProof({
+          host: () => checkHost(file),
+          guest: () => checkGuest(file, { attempts: 1 })
+        });
+      } else {
+        checkHost(file);
+        await checkGuest(file);
+      }
     } else if (command === 'guest-check') await checkGuest(file);
     else if (command === 'guest-archive' && arg) await checkGuestArchive(file, arg);
     else if (command === 'prepare' && arg && process.argv[5] === '--yes') prepare(file, arg);
@@ -633,8 +666,11 @@ if (require.main === module) {
       console.log(result);
     } else if (command === 'watch') await watch(file);
     else throw new Error('Invalid storage control command or missing --yes');
-  })().catch(() => {
-    console.error('Storage operation failed closed. Check disk identity, policy, monitor, and migration status.');
+  })().catch((error) => {
+    const category = require('./storage-startup.cjs').failureCategory(error);
+    console.error(
+      `Storage operation failed closed (${category}). Check disk identity, policy, monitor, and migration status.`
+    );
     process.exitCode = 1;
   });
 }

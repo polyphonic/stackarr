@@ -1,5 +1,6 @@
 import * as nodeCrypto from 'node:crypto';
 import {
+  omitHostManagedWarpConfig,
   readEnv,
   readJsonPreset,
   readSettings,
@@ -28,7 +29,7 @@ export async function GET(request: NextRequest) {
   const env = readEnv();
 
   return json({
-    config: redactEnv(env),
+    config: omitHostManagedWarpConfig(redactEnv(env)),
     settings: readSettings(),
     presets: {
       naming: readJsonPreset('naming'),
@@ -69,7 +70,7 @@ export async function PUT(request: NextRequest) {
     const validation = validateConfigurationPatch(config as StackarrEnv, currentEnv, body.currentPassword);
     if (validation) return json({ accepted: false, error: validation.error }, { status: validation.status });
     try {
-      const requested = { ...(config as StackarrEnv) };
+      const requested = omitHostManagedWarpConfig(config as StackarrEnv);
       if (requested.STACKARR_PG_BACKUP_URL === '') delete requested.STACKARR_PG_BACKUP_URL;
       nextEnv = writeEnvConfig(withGeneratedOptionalSecrets(requested, currentEnv));
     } catch (error) {

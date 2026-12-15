@@ -1,10 +1,10 @@
 const secretKeyPattern =
-  /(api[_-]?key|token|password|passwd|secret|credential|auth|plex[_-]?token|cookie|claim[_-]?code)/i;
+  /(api[_-]?key|token|password|passwd|secret|credential|auth|plex[_-]?token|cookie|claim[_-]?code|wireguard_config|privatekey|presharedkey)/i;
 const streamripSecretFieldKeys = new Set(['deezer.arl', 'qobuz.app_id', 'soundcloud.client_id']);
 const tokenValuePattern = /([?&](?:apikey|api_key|token|X-Plex-Token)=)[^&\s]+/gi;
 const urlPasswordPattern = /([a-z][a-z0-9+.-]*:\/\/[^:/\s]+:)[^@\s]+(@)/gi;
 const assignedSecretPattern =
-  /\b(api[_-]?key|token|password|passwd|secret|credential|authorization|cookie|claim[_-]?code)\s*[:=]\s*["']?[^\s,"'}]+/gi;
+  /\b(api[_-]?key|token|password|passwd|secret|credential|authorization|cookie|claim[_-]?code|privatekey|presharedkey)\s*[:=]\s*["']?[^\s,"'}]+/gi;
 const bearerPattern = /\b(Bearer|Basic)\s+[a-z0-9._~+/=-]+/gi;
 const authorizationValuePattern = /\bauthorization\s*[:=]\s*(?:Bearer|Basic)\s+[a-z0-9._~+/=-]+/gi;
 

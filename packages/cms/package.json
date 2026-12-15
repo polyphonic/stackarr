@@ -1,6 +1,25 @@
 {
   "name": "@stackarr/cms",
   "version": "0.3.0-alpha.13",
+  "private": true,
+  "type": "module",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./config": "./sanity.config.ts",
+    "./markdown": "./src/markdown.ts"
+  },
+  "scripts": {
+    "build": "pnpm run typecheck",
+    "dev": "sanity dev",
+    "schema:deploy": "sanity schema deploy",
+    "studio:deploy": "sanity deploy",
+    "article:prepare": "node scripts/prepare-article.mjs",
+    "article:cleanup": "node scripts/cleanup-article.mjs",
+    "taxonomy:seed": "node scripts/seed-taxonomy.mjs",
+    "test": "node --test scripts/*.test.mjs",
+    "typecheck": "tsc --noEmit"
+  },
   "dependencies": {
     "@sanity/client": "8.14.1",
     "@sanity/icons": "5.2.3",
@@ -15,27 +34,8 @@
     "@types/react-dom": "^19.3.0",
     "typescript": "^6.0.3"
   },
-  "exports": {
-    ".": "./src/index.ts",
-    "./config": "./sanity.config.ts",
-    "./markdown": "./src/markdown.ts"
-  },
   "peerDependencies": {
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1"
-  },
-  "private": true,
-  "scripts": {
-    "article:cleanup": "node scripts/cleanup-article.mjs",
-    "article:prepare": "node scripts/prepare-article.mjs",
-    "build": "pnpm run typecheck",
-    "dev": "sanity dev",
-    "schema:deploy": "sanity schema deploy",
-    "studio:deploy": "sanity deploy",
-    "taxonomy:seed": "node scripts/seed-taxonomy.mjs",
-    "test": "node --test scripts/*.test.mjs",
-    "typecheck": "tsc --noEmit"
-  },
-  "type": "module",
-  "types": "./src/index.ts"
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8"
+  }
 }

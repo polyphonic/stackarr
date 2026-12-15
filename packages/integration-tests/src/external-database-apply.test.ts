@@ -23,6 +23,7 @@ print_header() { :; }
 load_env() { :; }
 write_compose_env_file() { echo snapshot-write; }
 ensure_docker_runtime() { :; }
+prune_disabled_service_cloudflare_route() { echo "prune-route $1"; }
 database_required() { return 1; }
 compose_profile_args() { printf '%s\\n' --profile immich --profile youtarr; }
 optional_service_enabled() { [[ "\${TEST_DISABLED:-false}" != true ]]; }

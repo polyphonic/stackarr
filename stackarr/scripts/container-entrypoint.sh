@@ -11,9 +11,14 @@ SERVER_PID=""
 MCP_HTTP_PID=""
 RECOVERY_PID=""
 ARCHIVE_PID=""
+LINKS_PID=""
 
 shutdown() {
     trap - INT TERM
+    if [[ -n "$LINKS_PID" ]]; then
+        kill "$LINKS_PID" 2>/dev/null || true
+        wait "$LINKS_PID" 2>/dev/null || true
+    fi
     if [[ -n "$RECOVERY_PID" ]]; then
         kill "$RECOVERY_PID" 2>/dev/null || true
     fi
@@ -37,6 +42,12 @@ shutdown() {
 }
 
 trap shutdown INT TERM
+
+if [[ -n "${STACKARR_PRIVATE_LINKS:-}" ]]; then
+    env -i PATH="$PATH" STACKARR_PRIVATE_LINKS="$STACKARR_PRIVATE_LINKS" \
+        bash "$ROOT_DIR/scripts/retry-worker.sh" private-links python3 -IB "$ROOT_DIR/scripts/privacy_peer.py" &
+    LINKS_PID="$!"
+fi
 
 "$ROOT_DIR/scripts/startup-recovery.sh" &
 RECOVERY_PID="$!"

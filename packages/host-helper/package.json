@@ -1,0 +1,8 @@
+{
+  "name": "@stackarr/host-helper-audio-budget",
+  "version": "0.3.0-alpha.26",
+  "private": true,
+  "scripts": {
+    "test": "PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. python3 -m unittest discover -s tests -p 'test_*.py' -v"
+  }
+}

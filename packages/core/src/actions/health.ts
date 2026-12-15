@@ -7,7 +7,7 @@ import { prowlarrGet } from '../clients/prowlarr';
 import { seerrGet } from '../clients/seerr';
 import { servarrGet } from '../clients/servarr';
 import { type ArrInstance, maybeServiceBaseUrl, selectedDownloader, serviceApiKey } from '../clients/serviceConfig';
-import { readEnv } from '../env';
+import { readEnv, type StackarrEnv } from '../env';
 import { composeProjectName } from '../paths';
 import { redactSecrets } from '../safety/redaction';
 import { getServices } from '../services';
@@ -238,8 +238,7 @@ export type HealthFinding = {
 };
 
 /** Only Stackarr's Compose project is authoritative; never match unrelated same-named containers. */
-function healthComposeProject(): string {
-  const env = readEnv();
+export function healthComposeProject(env: StackarrEnv = readEnv()): string {
   return env.STACKARR_COMPOSE_PROJECT_NAME || env.COMPOSE_PROJECT_NAME || composeProjectName;
 }
 
@@ -294,7 +293,7 @@ export function containerHealthFindings(
             source: 'container',
             service: service.name,
             status: 'warning',
-            message: 'Docker restart policy is disabled or unavailable; active storage-guard recovery was not verified.'
+            message: 'Docker restart policy is not configured.'
           });
         return findings;
       });
@@ -445,6 +444,8 @@ type HealthCheckSpec = {
   allowTextResponse?: boolean;
 };
 
+// Allow slow local apps to answer dashboard probes without extending command deadlines.
+const appHealthTimeoutMs = 15_000;
 const healthChecks: Record<string, HealthCheckSpec> = {
   prowlarr: { path: '/api/v1/health', credential: 'api-key', issueArray: true },
   lidarr: { path: '/api/v1/health', credential: 'api-key', issueArray: true },
@@ -531,7 +532,7 @@ async function checkSpecialHealth(service: string, displayName: string, kind: st
           scope: 'availability'
         };
       // /identity is public. Use the protected library endpoint to verify the token.
-      const result = await bounded(getPlexLibrariesAction(), 8_000);
+      const result = await bounded(getPlexLibrariesAction(), appHealthTimeoutMs);
       if (!result || typeof result !== 'object' || !('MediaContainer' in result))
         throw new Error('Invalid Plex library response');
     } else if (kind === 'downloader') {
@@ -545,12 +546,12 @@ async function checkSpecialHealth(service: string, displayName: string, kind: st
           ? env.TRANSMISSION_PASSWORD || env.PASSWORD
           : env.QBITTORRENT_PASSWORD || env.PASSWORD;
       if (!username || !password) scope = 'application';
-      if (service === 'transmission') await getTransmissionSessionStatus();
-      else await bounded(getDownloadQueueAction({ downloader: 'qbittorrent' }), 8_000);
+      if (service === 'transmission') await getTransmissionSessionStatus(appHealthTimeoutMs);
+      else await bounded(getDownloadQueueAction({ downloader: 'qbittorrent' }), appHealthTimeoutMs);
     } else if (kind === 'questarr') {
       const base = maybeServiceBaseUrl(service);
       if (!base) return unavailable(service, displayName, 'HTTP endpoint is not configured.');
-      const result = await bounded(questarrRequest<unknown>(`${base}/api/downloads`), 8_000);
+      const result = await bounded(questarrRequest<unknown>(`${base}/api/downloads`), appHealthTimeoutMs);
       if (!result || typeof result !== 'object') throw new Error('Invalid Questarr response');
     } else if (kind === 'cli') {
       await probeCli(readEnv().STREAMRIP_COMMAND?.trim() || process.env.STREAMRIP_COMMAND?.trim() || 'rip', [
@@ -570,7 +571,7 @@ async function checkSpecialHealth(service: string, displayName: string, kind: st
     } else if (kind === 'availability') {
       const base = maybeServiceBaseUrl(service);
       if (!base) return unavailable(service, displayName, 'HTTP endpoint is not configured.');
-      const response = await fetch(`${base}/`, { signal: AbortSignal.timeout(8_000), redirect: 'manual' });
+      const response = await fetch(`${base}/`, { signal: AbortSignal.timeout(appHealthTimeoutMs), redirect: 'manual' });
       // Login challenges and redirects prove only that the UI is serving, not application health.
       if (!response.ok && ![301, 302, 303, 307, 308, 401, 403].includes(response.status))
         throw new Error('UI unavailable');
@@ -609,7 +610,7 @@ function bounded<T>(task: Promise<T>, ms: number): Promise<T> {
 function probeCli(command: string, args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { stdio: 'ignore', shell: false });
-    const timer = setTimeout(() => child.kill('SIGKILL'), 8_000);
+    const timer = setTimeout(() => child.kill('SIGKILL'), appHealthTimeoutMs);
     child.once('error', () => {
       clearTimeout(timer);
       reject(new Error('CLI unavailable'));
@@ -642,7 +643,7 @@ function authCheck(
 /** Never use the unauthenticated Frigate port. A fresh session cookie is kept only in memory. */
 async function verifyFrigate(baseUrl: string, username: string, password: string): Promise<boolean> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8_000);
+  const timeout = setTimeout(() => controller.abort(), appHealthTimeoutMs);
   try {
     const login = await fetch(`${baseUrl}/api/login`, {
       method: 'POST',
@@ -650,14 +651,14 @@ async function verifyFrigate(baseUrl: string, username: string, password: string
       body: JSON.stringify({ user: username, password }),
       signal: controller.signal
     });
-    if (!login.ok) return false;
+    if (!login.ok) throw new ServiceApiError('Frigate login failed', login.status);
     const cookie = login.headers.get('set-cookie')?.split(';', 1)[0];
     if (!cookie || !/^[a-zA-Z0-9_-]+=[^;]+$/.test(cookie)) return false;
     const profile = await fetch(`${baseUrl}/api/profile`, {
       headers: { cookie, accept: 'application/json' },
       signal: controller.signal
     });
-    if (!profile.ok) return false;
+    if (!profile.ok) throw new ServiceApiError('Frigate profile check failed', profile.status);
     const identity: unknown = await profile.json();
     return Boolean(
       identity &&
@@ -668,6 +669,21 @@ async function verifyFrigate(baseUrl: string, username: string, password: string
   } finally {
     clearTimeout(timeout);
   }
+}
+
+function loginProbeError(service: string, displayName: string, error: unknown): AppHealthCheck {
+  const status = error instanceof ServiceApiError ? error.status : undefined;
+  if (status === 401 || status === 403) {
+    return authCheck(service, displayName, 'failed', 'reachable', `${displayName} rejected authentication.`);
+  }
+  // Do not surface upstream bodies or treat rate limits and timeouts as bad passwords.
+  return unavailable(
+    service,
+    displayName,
+    status === 429
+      ? 'Health check rate limited. Try again later.'
+      : 'Could not complete the authenticated health check.'
+  );
 }
 
 // Bound login attempts from frequently refreshed dashboards to avoid lockouts.
@@ -684,7 +700,7 @@ async function checkLoginBackedHealth(service: string, displayName: string, base
       : undefined;
   // An unauthenticated request is an availability probe, never evidence of a valid credential.
   try {
-    await requestJson<unknown>(`${baseUrl}${healthChecks[service].path}`, { timeoutMs: 8_000 });
+    await requestJson<unknown>(`${baseUrl}${healthChecks[service].path}`, { timeoutMs: appHealthTimeoutMs });
   } catch (error) {
     if (!(error instanceof ServiceApiError && [401, 403].includes(error.status ?? 0))) {
       return {
@@ -699,7 +715,7 @@ async function checkLoginBackedHealth(service: string, displayName: string, base
     try {
       const result = await requestJson<unknown>(`${baseUrl}/api/`, {
         headers: { authorization: `Bearer ${key}` },
-        timeoutMs: 8_000
+        timeoutMs: appHealthTimeoutMs
       });
       // Home Assistant's authenticated API root returns { message: 'API running.' }.
       if (!result || typeof result !== 'object' || (result as Record<string, unknown>).message !== 'API running.')
@@ -711,8 +727,8 @@ async function checkLoginBackedHealth(service: string, displayName: string, base
           'Authenticated API returned an unexpected response.'
         );
       return authCheck(service, displayName, 'verified', 'reachable');
-    } catch {
-      return authCheck(service, displayName, 'failed', 'reachable', 'Authenticated Home Assistant API request failed.');
+    } catch (error) {
+      return loginProbeError(service, displayName, error);
     }
   }
   if (!username || !password) return authCheck(service, displayName, 'notConfigured', 'reachable');
@@ -736,7 +752,7 @@ async function checkLoginBackedHealth(service: string, displayName: string, base
       const login = await requestJson<Record<string, unknown>>(`${baseUrl}/api/auth/login`, {
         method: 'POST',
         body: { username, password },
-        timeoutMs: 8_000
+        timeoutMs: appHealthTimeoutMs
       });
       if (login.requiresTwoFactor) return authCheck(service, displayName, 'unsupported', 'reachable');
       const tokens =
@@ -746,20 +762,14 @@ async function checkLoginBackedHealth(service: string, displayName: string, base
       // A login response alone is insufficient: verify the protected application route.
       await requestJson<unknown>(`${baseUrl}/api/health`, {
         headers: { authorization: `Bearer ${token}` },
-        timeoutMs: 8_000
+        timeoutMs: appHealthTimeoutMs
       });
       result = authCheck(service, displayName, 'verified', 'reachable');
     }
     loginCache.set(service, { fingerprint, expires: Date.now() + 60_000, result });
     return result;
-  } catch {
-    const result = authCheck(
-      service,
-      displayName,
-      'failed',
-      'reachable',
-      `${displayName} authenticated health check failed.`
-    );
+  } catch (error) {
+    const result = loginProbeError(service, displayName, error);
     loginCache.set(service, { fingerprint, expires: Date.now() + 60_000, result });
     return result;
   }
@@ -846,7 +856,7 @@ export async function checkAppHealth(service: string, displayName: string): Prom
       method: spec.method,
       headers,
       body: spec.body,
-      timeoutMs: 8_000,
+      timeoutMs: appHealthTimeoutMs,
       allowTextResponse: spec.allowTextResponse
     });
     const issues = filterExpectedIssues(

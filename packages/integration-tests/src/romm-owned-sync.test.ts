@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile as execFileCallback } from 'node:child_process';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -22,15 +22,11 @@ for (const runtime of ['docker', 'host']) {
     await writeFile(path.join(libraryRoot, 'roms/nes/existing.nes'), 'existing');
     await writeFile(path.join(libraryRoot, 'roms/genesis/new.gen'), 'new');
     await writeFile(path.join(libraryRoot, 'roms/ps2/review.iso'), 'review');
-    // Mirror the controller's sibling mounts without creating mountpoints in the ROM library.
-    for (const library of ['Steam', 'SteamWindows', 'SteamLinux']) {
-      const steamRoot = runtime === 'docker' ? root : libraryRoot;
-      await mkdir(path.join(steamRoot, library, 'steamapps/common/Game'), { recursive: true });
-    }
-    await symlink(
-      runtime === 'docker' ? '../../Steam/steamapps/common' : '../Steam/steamapps/common',
-      path.join(libraryRoot, 'roms/mac')
-    );
+    await mkdir(path.join(libraryRoot, 'roms/mac'), { recursive: true });
+    await writeFile(path.join(libraryRoot, 'roms/mac/game.zip'), 'game');
+    // A sibling desktop library is not part of RomM's native mounted library.
+    await mkdir(path.join(root, 'Steam/steamapps/common'), { recursive: true });
+    await writeFile(path.join(root, 'Steam/steamapps/common/game.zip'), 'external');
     const games = [{ id: 'existing', igdbId: 10, title: 'Existing', status: 'wanted' }];
     const writes: Array<{ method: string; path: string; body: Record<string, unknown> }> = [];
     const server = createServer(async (request, response) => {
@@ -45,17 +41,11 @@ for (const runtime of ['docker', 'host']) {
       } else if (requestPath.startsWith('/api/roms?')) {
         response.end(
           JSON.stringify({
-            total: 10,
+            total: 7,
             items: [
-              { id: 10, name: 'Linked Steam Game', full_path: 'roms/mac/Game' },
-              ...['Steam', 'SteamWindows', 'SteamLinux'].map((library, index) => ({
-                id: 5 + index,
-                name: `${library} Game`,
-                full_path: `${library}/steamapps/common/Game`,
-                missing_from_fs: false
-              })),
-              { id: 8, name: 'Missing Steam Game', full_path: 'Steam/steamapps/common/Missing' },
-              { id: 9, name: 'Escaped Steam Path', full_path: 'Steam/../../library/roms/nes/existing.nes' },
+              { id: 10, name: 'Native Mac Game', full_path: 'roms/mac/game.zip' },
+              { id: 11, name: 'External Desktop Game', full_path: 'Steam/steamapps/common/game.zip' },
+              { id: 9, name: 'Escaped Library Path', full_path: '../outside/game.zip' },
               {
                 id: 1,
                 igdb_id: 10,
@@ -155,11 +145,11 @@ for (const runtime of ['docker', 'host']) {
         }
       );
       const result = JSON.parse(stdout) as Record<string, any>;
-      assert.equal(result.preview.romm.indexed, 10);
-      assert.equal(result.preview.romm.presentOnFilesystem, 7);
+      assert.equal(result.preview.romm.indexed, 7);
+      assert.equal(result.preview.romm.presentOnFilesystem, 4);
       assert.equal(result.preview.romm.missingFromFilesystem, 3);
       assert.equal(result.preview.romm.uniqueIdentifiedGames, 2);
-      assert.equal(result.preview.romm.unidentified, 5);
+      assert.equal(result.preview.romm.unidentified, 2);
       assert.equal(result.preview.questarr.pendingMutations, 2);
       assert.deepEqual(
         result.preview.preview.map((item: Record<string, unknown>) => item.action),

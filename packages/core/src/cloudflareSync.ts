@@ -9,6 +9,7 @@ export type CloudflareManagedRoute = {
   hostname: string;
   service: string;
   access: boolean;
+  policy_id?: string;
 };
 
 export type CloudflareExternalRoute = {
@@ -84,6 +85,20 @@ export async function syncCloudflareRuntimeConfig(
   ]);
   const protectedHostnames = accessAppHostnames(apps);
   const routes = readRemoteRoutes(configuration.config?.ingress, env, protectedHostnames);
+  // Policy identity is a local binding: syncing remote ingress must not erase it.
+  let previousRoutes: CloudflareManagedRoute[] = [];
+  try {
+    const parsed = JSON.parse(env.CLOUDFLARE_TUNNEL_ROUTES || '[]');
+    if (Array.isArray(parsed)) previousRoutes = parsed;
+  } catch {
+    /* Malformed local routes cannot confer policy identity. */
+  }
+  for (const route of routes.managed) {
+    const previous = previousRoutes.find((item) => item.hostname === route.hostname && item.service === route.service);
+    if (typeof previous?.policy_id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(previous.policy_id)) {
+      route.policy_id = previous.policy_id;
+    }
+  }
   const policy = readEmailAllowlist(policies);
   const sessionDuration = policy.sessionDuration || accessAppSessionDuration(apps) || '720h';
   const firstHostname = [...routes.managed, ...routes.external][0]?.hostname;

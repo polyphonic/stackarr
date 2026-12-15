@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "sourceCounts": {
     "registry": 35,
-    "compose": 38,
-    "union": 40
+    "compose": 40,
+    "union": 42
   },
   "entries": [
     {
@@ -305,6 +305,20 @@
       "registry": true,
       "compose": true,
       "displayName": "Transmission"
+    },
+    {
+      "sourceId": "warp",
+      "kind": "infrastructure",
+      "definitionId": null,
+      "registry": false,
+      "compose": true
+    },
+    {
+      "sourceId": "warp-resolver-init",
+      "kind": "worker",
+      "definitionId": null,
+      "registry": false,
+      "compose": true
     },
     {
       "sourceId": "youtarr",

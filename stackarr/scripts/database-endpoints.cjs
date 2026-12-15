@@ -90,12 +90,17 @@ function project(env) {
     ['ROMM_DB_HOST', 'database'],
     ['IMMICH_DB_HOSTNAME', 'database']
   ];
-  const pgUrls = [
-    'STACKARR_DATABASE_URL',
-    'STACKARR_LOG_DATABASE_URL',
-    'BOOKORBIT_DATABASE_URL',
-    'TRACEARR_DATABASE_URL'
-  ].map((key) => [key, 'database', ['postgres:', 'postgresql:']]);
+  // A custom Tracearr endpoint is app-owned in managed mode.
+  const pgUrls = ['STACKARR_DATABASE_URL', 'STACKARR_LOG_DATABASE_URL', 'BOOKORBIT_DATABASE_URL'].map((key) => [
+    key,
+    'database',
+    ['postgres:', 'postgresql:']
+  ]);
+  // Keep opaque, app-owned URLs intact, but enforce the managed port on our alias.
+  const tracearr = env.TRACEARR_DATABASE_URL;
+  if (tracearr && URL.canParse(tracearr) && new URL(tracearr).hostname === 'database') {
+    pgUrls.push(['TRACEARR_DATABASE_URL', 'database', ['postgres:', 'postgresql:']]);
+  }
   managed(env, 'postgres', 'POSTGRES_HOST', pgHosts, pgUrls);
   managed(
     env,

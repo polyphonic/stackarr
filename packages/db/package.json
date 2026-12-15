@@ -1,6 +1,7 @@
 {
   "name": "@stackarr/db",
-  "version": "0.3.0-alpha.25",
+  "version": "0.3.0-alpha.30",
+  "sideEffects": false,
   "dependencies": {
     "@neondatabase/serverless": "1.2.0",
     "@prisma/adapter-neon": "7.10.1",
@@ -32,6 +33,5 @@
     "migrate:dev": "prisma migrate dev",
     "typecheck": "tsc --noEmit"
   },
-  "sideEffects": false,
   "type": "module"
 }

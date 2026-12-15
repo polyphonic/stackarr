@@ -3,6 +3,7 @@ import * as nodeFs from 'node:fs';
 import { databaseExists, readJsonSetting, writeJsonSetting } from './database';
 import { projectDatabaseEndpoints } from './databaseEndpoints';
 import { validatePostgresBackupConfig } from './postgresBackup';
+import { validatePrivacyConfig } from './privacyConfig';
 
 export type InstallMode = 'disabled' | 'native' | 'docker';
 export type TorrentClient = 'transmission' | 'qbittorrent';
@@ -35,6 +36,7 @@ export const managedEnvDefaults: StackarrEnv = {
   PGID: defaultGid(),
 
   MEDIA_ROOT: defaultMediaRoot,
+  MEDIA_PATH_LAYOUT: 'legacy',
   MUSIC_ROOT: defaultMusicRoot,
   DOWNLOADS_ROOT: defaultDownloadsRoot,
   TORRENT_ARCHIVE_ROOT: `${defaultStateRoot}/torrent-archive`,
@@ -271,10 +273,6 @@ export const managedEnvDefaults: StackarrEnv = {
   ROMM_CONTAINER_PORT: '8080',
   ROMM_LIBRARY_ROOT: defaultGamesRoot,
   ROMM_ADDITIONAL_GAMES_ROOT: '',
-  ROMM_STEAM_LIBRARY_ENABLED: 'false',
-  ROMM_STEAM_MAC_LIBRARY_ROOT: '',
-  ROMM_STEAM_WINDOWS_LIBRARY_ROOT: '',
-  ROMM_STEAM_LINUX_LIBRARY_ROOT: '',
   ROMM_ASSETS_ROOT: `${defaultConfigRoot}/romm/assets`,
   ROMM_CONFIG_ROOT: `${defaultConfigRoot}/romm/config`,
   ROMM_RESOURCES_ROOT: `${defaultConfigRoot}/romm/resources`,
@@ -523,6 +521,8 @@ export const managedEnvDefaults: StackarrEnv = {
   JELLYFIN_IMAGE: 'lscr.io/linuxserver/jellyfin:latest',
   JELLYFIN_DOCKER_PORT: '8096',
 
+  PRIVACY_PROVIDER: 'off',
+  GLUETUN_WIREGUARD_CONFIG: '',
   CLOUDFLARE_API_TOKEN: '',
   CLOUDFLARE_ACCOUNT_ID: '',
   CLOUDFLARE_ZONE_ID: '',
@@ -537,6 +537,12 @@ export const managedEnvDefaults: StackarrEnv = {
   CLOUDFLARE_ACCESS_ENABLED: 'false',
   CLOUDFLARE_ACCESS_ALLOWED_EMAILS: '',
   CLOUDFLARE_ACCESS_SESSION_DURATION: '720h',
+  CLOUDFLARE_FRIENDS_RECONCILE_ENABLED: 'false',
+  CLOUDFLARE_FRIENDS_POLICY_ID: '',
+  CLOUDFLARE_FRIENDS_APP_IDS: '',
+  CLOUDFLARE_FRIENDS_PINNED_EMAILS: '',
+  CLOUDFLARE_FRIENDS_HOOK_SECRET_FILE: '',
+  CLOUDFLARE_FRIENDS_API_TOKEN_FILE: '',
   SEERR_ORIGIN_URL: 'http://127.0.0.1:5055'
 };
 
@@ -562,7 +568,7 @@ const runtimeConfigKey = 'stackarr.runtimeConfig';
 
 export function readEnv(): StackarrEnv {
   if (!databaseExists()) {
-    const seeded = withRuntimeDefaults({});
+    const seeded = withRuntimeDefaults({ MEDIA_PATH_LAYOUT: 'shared' });
     writeJsonSetting(runtimeConfigKey, seeded);
     return seeded;
   }
@@ -576,7 +582,8 @@ export function readEnv(): StackarrEnv {
     return normalized;
   }
 
-  const seeded = withRuntimeDefaults({});
+  // A database predating runtimeConfig is an existing installation, not a fresh install.
+  const seeded = withRuntimeDefaults({ MEDIA_PATH_LAYOUT: 'legacy' });
   writeJsonSetting(runtimeConfigKey, seeded);
 
   return seeded;
@@ -585,6 +592,20 @@ export function readEnv(): StackarrEnv {
 export function writeEnvConfig(next: StackarrEnv): StackarrEnv {
   const current = readEnv();
   const merged = projectDatabaseEndpoints(mergeEditableEnv(current, next));
+  // Only a URL matching the pre-write credentials is ours to rotate. An
+  // already-inconsistent stored URL has no reliable provenance; leave it alone.
+  if (
+    current.ENABLE_TRACEARR === 'true' &&
+    !['external', 'independent'].includes(merged.POSTGRES_DEPLOYMENT_MODE || 'managed') &&
+    isManagedTracearrPostgresUrl(current.TRACEARR_DATABASE_URL, current) &&
+    (!next.TRACEARR_DATABASE_URL || next.TRACEARR_DATABASE_URL === current.TRACEARR_DATABASE_URL)
+  ) {
+    merged.TRACEARR_DATABASE_URL = buildPostgresUrl(
+      merged.TRACEARR_POSTGRES_USER || 'tracearr',
+      merged.TRACEARR_POSTGRES_PASSWORD || merged.TRACEARR_DB_PASSWORD,
+      merged.TRACEARR_POSTGRES_DATABASE || 'tracearr'
+    );
+  }
   if (
     merged.STACKARR_PG_BACKUP_ENABLED === 'true' &&
     current.STACKARR_PG_BACKUP_ENABLED === 'true' &&
@@ -606,6 +627,7 @@ export function writeEnvConfig(next: StackarrEnv): StackarrEnv {
   )
     throw new Error('Disable scheduled PostgreSQL backup before changing its source mode or capabilities.');
   validatePostgresBackupConfig(merged);
+  validatePrivacyConfig(merged);
   if (merged.ROMM_WEB_SERVER_CONCURRENCY && !/^(?:[1-9]|1[0-6])$/.test(merged.ROMM_WEB_SERVER_CONCURRENCY)) {
     throw new Error('ROMM_WEB_SERVER_CONCURRENCY must be an integer from 1 to 16 or empty.');
   }
@@ -623,7 +645,10 @@ export function redactEnv(env: StackarrEnv): StackarrEnv {
   return Object.fromEntries(
     Object.entries(env).map(([key, value]) => [
       key,
-      key === 'STACKARR_PG_BACKUP_URL' || key === 'STACKARR_PG_BACKUP_SOURCE_PASSWORD'
+      key === 'STACKARR_PG_BACKUP_URL' ||
+      key === 'STACKARR_PG_BACKUP_SOURCE_PASSWORD' ||
+      key === 'GLUETUN_WIREGUARD_CONFIG' ||
+      key === 'CLOUDFLARE_API_TOKEN'
         ? value
           ? '********'
           : ''
@@ -686,7 +711,13 @@ export function isCredentialConfigKey(key: string) {
 export function isControlPlaneBoundaryConfigKey(key: string) {
   const normalized = key.toUpperCase();
 
-  return normalized.endsWith('_URL') || normalized.endsWith('_BIND_IP') || normalized.endsWith('_IMAGE');
+  return (
+    normalized === 'PRIVACY_PROVIDER' ||
+    normalized === 'CLOUDFLARE_ACCOUNT_ID' ||
+    normalized.endsWith('_URL') ||
+    normalized.endsWith('_BIND_IP') ||
+    normalized.endsWith('_IMAGE')
+  );
 }
 
 export function mergeEditableEnv(current: StackarrEnv, next: StackarrEnv): StackarrEnv {
@@ -713,10 +744,12 @@ export function mergeEditableEnv(current: StackarrEnv, next: StackarrEnv): Stack
   dropDeprecatedCloudflareHostnameKeys(merged);
   normalizeRommDatabaseDefaults(merged);
   applyYoutarrSecretDefaults(merged);
-  merged.TDARR_CACHE_ROOT ||= `${merged.APP_ROOT}/cache/tdarr`;
+  merged.TDARR_CACHE_ROOT ||=
+    merged.MEDIA_PATH_LAYOUT === 'shared' ? `${merged.DOWNLOADS_ROOT}/transcodes` : `${merged.APP_ROOT}/cache/tdarr`;
   merged.TDARR_MEDIA_ROOT ||= merged.MEDIA_ROOT;
   if (flagValue(merged.ENABLE_TDARR)) merged.TDARR_API_KEY ||= `tapi_${nodeCrypto.randomBytes(24).toString('hex')}`;
   applyAppDependencyRules(merged);
+  applyAccessPasswordDefaults(merged);
   return merged;
 }
 
@@ -750,7 +783,9 @@ function withRuntimeDefaults(env: StackarrEnv): StackarrEnv {
   if (!env.IMMICH_UPLOAD_LOCATION) merged.IMMICH_UPLOAD_LOCATION = `${merged.MEDIA_ROOT}/Pictures`;
   if (merged.IMMICH_DB_USERNAME === 'postgres') merged.IMMICH_DB_USERNAME = 'immich';
   merged.IMMICH_DB_VECTOR_EXTENSION = merged.IMMICH_DB_VECTOR_EXTENSION || 'pgvector';
-  if (!env.DOWNLOADS_ROOT) merged.DOWNLOADS_ROOT = `${appRoot}/downloads`;
+  if (!env.DOWNLOADS_ROOT)
+    merged.DOWNLOADS_ROOT =
+      merged.MEDIA_PATH_LAYOUT === 'shared' ? `${merged.MEDIA_ROOT}/Downloads` : `${appRoot}/downloads`;
   if (!env.TORRENT_ARCHIVE_ROOT) merged.TORRENT_ARCHIVE_ROOT = `${merged.STATE_ROOT}/torrent-archive`;
   if (!env.BACKUP_ROOT) merged.BACKUP_ROOT = `${appRoot}/backups`;
   if (!env.DATABASE_PGDATA) merged.DATABASE_PGDATA = detectDatabasePgdata(merged.CONFIG_ROOT);
@@ -808,7 +843,8 @@ function withRuntimeDefaults(env: StackarrEnv): StackarrEnv {
   applyRommSecretDefaults(merged);
   applyQuestarrSecretDefaults(merged);
   applyYoutarrSecretDefaults(merged);
-  merged.TDARR_CACHE_ROOT ||= `${merged.APP_ROOT}/cache/tdarr`;
+  merged.TDARR_CACHE_ROOT ||=
+    merged.MEDIA_PATH_LAYOUT === 'shared' ? `${merged.DOWNLOADS_ROOT}/transcodes` : `${merged.APP_ROOT}/cache/tdarr`;
   merged.TDARR_MEDIA_ROOT ||= merged.MEDIA_ROOT;
   if (flagValue(merged.ENABLE_TDARR)) merged.TDARR_API_KEY ||= `tapi_${nodeCrypto.randomBytes(24).toString('hex')}`;
 
@@ -885,7 +921,9 @@ function applyAccessPasswordDefaults(env: StackarrEnv) {
   }
 
   for (const key of accessPasswordKeys) {
-    env[key] = env[key] || env.PASSWORD;
+    // Managed application logins share the global credential. Older per-app
+    // values (including redacted previews) must not survive a rotation.
+    env[key] = env.PASSWORD;
   }
 }
 
@@ -971,12 +1009,16 @@ function applyTracearrSecretDefaults(env: StackarrEnv, databasePassword: string)
 
   env.TRACEARR_DB_PASSWORD = env.TRACEARR_DB_PASSWORD || databasePassword || nodeCrypto.randomBytes(24).toString('hex');
   env.TRACEARR_POSTGRES_PASSWORD = env.TRACEARR_POSTGRES_PASSWORD || env.TRACEARR_DB_PASSWORD;
-  if (!env.TRACEARR_DATABASE_URL || !['external', 'independent'].includes(env.POSTGRES_DEPLOYMENT_MODE || 'managed'))
+  if (
+    !['external', 'independent'].includes(env.POSTGRES_DEPLOYMENT_MODE || 'managed') &&
+    isManagedTracearrPostgresUrl(env.TRACEARR_DATABASE_URL, env)
+  ) {
     env.TRACEARR_DATABASE_URL = buildPostgresUrl(
       env.TRACEARR_POSTGRES_USER || 'tracearr',
       env.TRACEARR_POSTGRES_PASSWORD,
       env.TRACEARR_POSTGRES_DATABASE || 'tracearr'
     );
+  }
   env.TRACEARR_JWT_SECRET = env.TRACEARR_JWT_SECRET || nodeCrypto.randomBytes(32).toString('hex');
   env.TRACEARR_COOKIE_SECRET = env.TRACEARR_COOKIE_SECRET || nodeCrypto.randomBytes(32).toString('hex');
   env.TRACEARR_ADMIN_USERNAME = env.TRACEARR_ADMIN_USERNAME || env.USERNAME || 'stackarr';
@@ -1063,6 +1105,26 @@ function isManagedBookOrbitPostgresUrl(value: string | undefined, env: StackarrE
   }
 }
 
+export function isManagedTracearrPostgresUrl(value: string | undefined, env: StackarrEnv) {
+  if (!value) return true;
+
+  try {
+    const url = new URL(value);
+    return (
+      ['postgres:', 'postgresql:'].includes(url.protocol) &&
+      url.hostname === 'database' &&
+      (!url.port || url.port === '5432') &&
+      !url.search &&
+      !url.hash &&
+      decodeURIComponent(url.username) === (env.TRACEARR_POSTGRES_USER || 'tracearr') &&
+      decodeURIComponent(url.password) === (env.TRACEARR_POSTGRES_PASSWORD || env.TRACEARR_DB_PASSWORD) &&
+      decodeURIComponent(url.pathname.replace(/^\//, '')) === (env.TRACEARR_POSTGRES_DATABASE || 'tracearr')
+    );
+  } catch {
+    return false;
+  }
+}
+
 function applyHostNativePathDefaults(merged: StackarrEnv, original: StackarrEnv) {
   const hostHome = inferredHostHome(merged);
 
@@ -1123,9 +1185,6 @@ function isHostPathKey(key: string) {
     'GAMES_ROOT',
     'ROMM_LIBRARY_ROOT',
     'ROMM_ADDITIONAL_GAMES_ROOT',
-    'ROMM_STEAM_MAC_LIBRARY_ROOT',
-    'ROMM_STEAM_WINDOWS_LIBRARY_ROOT',
-    'ROMM_STEAM_LINUX_LIBRARY_ROOT',
     'ROMM_ASSETS_ROOT',
     'ROMM_CONFIG_ROOT',
     'ROMM_RESOURCES_ROOT',
@@ -1161,6 +1220,7 @@ export function isSecretKey(key: string): boolean {
   const normalized = key.toUpperCase();
 
   return (
+    normalized === 'GLUETUN_WIREGUARD_CONFIG' ||
     secretKeys.some((fragment) => normalized.includes(fragment)) ||
     normalized === 'STACKARR_PG_BACKUP_URL' ||
     normalized === 'DATABASE_URL' ||

@@ -1,0 +1,121 @@
+.privacy {
+  display: grid;
+  gap: 16px;
+  max-width: 900px;
+  color: var(--textColor);
+}
+.privacy p {
+  margin: 0;
+  line-height: 1.5;
+}
+.choices {
+  display: grid;
+  gap: 9px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.choices legend {
+  margin-bottom: 9px;
+  font-weight: 600;
+}
+.choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 13px;
+  border: 1px solid var(--borderColor);
+  border-radius: 13px;
+  background: var(--glass-subtle);
+  cursor: pointer;
+}
+.choice:has(input:checked) {
+  border-color: var(--glass-border-strong);
+  background: var(--glass-raised);
+}
+.choice:focus-within {
+  outline: 2px solid var(--purple-600);
+  outline-offset: 2px;
+}
+.choice input {
+  margin-top: 4px;
+  accent-color: var(--purple-600);
+}
+.choice span {
+  display: grid;
+  gap: 4px;
+}
+.choice small {
+  color: var(--mutedTextColor);
+  line-height: 1.45;
+}
+.details {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--borderColor);
+  border-radius: 13px;
+}
+.details h4 {
+  margin: 0;
+}
+.details ul {
+  margin: 0;
+  padding-left: 22px;
+}
+.details label {
+  display: grid;
+  gap: 6px;
+  color: var(--mutedTextColor);
+}
+.details input,
+.details textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--borderColor);
+  border-radius: 12px;
+  background: var(--inputBackground);
+  color: var(--textColor);
+  font: inherit;
+}
+.details textarea {
+  resize: vertical;
+  font-family: ui-monospace, monospace;
+}
+.statusList {
+  display: grid;
+  gap: 6px;
+  list-style: none;
+  padding: 0 !important;
+}
+.statusList li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--borderColor);
+  padding: 6px 0;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.actions button {
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--borderColor);
+  border-radius: 12px;
+  background: var(--inputBackground);
+  color: var(--textColor);
+  cursor: pointer;
+}
+.actions button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.actions button:focus-visible {
+  outline: 2px solid var(--purple-600);
+  outline-offset: 2px;
+}

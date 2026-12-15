@@ -4,8 +4,10 @@ import type { StackarrTask } from '@stackarr/core';
 import { useEffect, useMemo, useState } from 'react';
 import { stackarrFetch } from './clientApi';
 import styles from './TaskProgress.module.css';
+import { visiblePoll } from './visiblePoll';
 
 type LiveTaskOptions = {
+  home?: boolean;
   activeOnly?: boolean;
   limit?: number;
 };
@@ -16,35 +18,29 @@ type ParsedTaskProgress = {
 };
 
 export function useLiveTasks(initialTasks: StackarrTask[], options: LiveTaskOptions = {}) {
-  const { activeOnly = false, limit } = options;
+  const { activeOnly = false, limit, home = false } = options;
   const [tasks, setTasks] = useState(() => shapeTasks(initialTasks, { activeOnly, limit }));
+  const homeSeed = home ? initialTasks : undefined;
 
   useEffect(() => {
-    let cancelled = false;
-
-    async function refresh() {
-      try {
-        const response = await stackarrFetch('/api/v1/task', { cache: 'no-store' });
-        if (!response.ok) {
-          return;
-        }
-        const next = (await response.json()) as StackarrTask[];
-        if (!cancelled) {
-          setTasks(shapeTasks(next, { activeOnly, limit }));
-        }
-      } catch {
-        // Keep the last known task snapshot if a poll misses.
-      }
-    }
-
-    const interval = window.setInterval(() => void refresh(), 3000);
-    void refresh();
-
-    return () => {
-      cancelled = true;
-      window.clearInterval(interval);
-    };
-  }, [activeOnly, limit]);
+    let snapshot = shapeTasks(homeSeed ?? [], { activeOnly, limit });
+    if (home) setTasks(snapshot);
+    return visiblePoll(
+      async (signal) => {
+        const response = await stackarrFetch(home ? '/api/v1/task?view=home' : '/api/v1/task', {
+          cache: 'no-store',
+          signal
+        });
+        if (!response.ok) return;
+        const next = shapeTasks((await response.json()) as StackarrTask[], { activeOnly, limit });
+        if (signal.aborted || (home && JSON.stringify(snapshot) === JSON.stringify(next))) return;
+        snapshot = next;
+        setTasks(next);
+      },
+      () => (home && !snapshot.some((task) => task.status === 'running' || task.status === 'queued') ? 30000 : 3000),
+      !home
+    );
+  }, [activeOnly, home, homeSeed, limit]);
 
   return tasks;
 }

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { CommandName } from './commands';
-import { insertTaskRow, readTaskRows, updateTaskRow, writeTaskRows } from './database';
+import { insertTaskRow, readHomeTaskRows, readTaskRows, updateTaskRow, writeTaskRows } from './database';
 import { taskStatePath } from './paths';
 
 export type TaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'blocked';
@@ -49,6 +49,30 @@ const taskHandoffGraceMs = 30 * 60 * 1000;
 export function commandStartedTaskHandoff(commandName: CommandName, exitCode: number | null, output: string) {
   const marker = taskHandoffMarkers[commandName];
   return exitCode === 0 && Boolean(marker && output.includes(marker));
+}
+
+export async function readHomeTasks() {
+  migrateTaskFileToDatabase();
+  return summarizeHomeTasks(reconcileControllerRestart((await readHomeTaskRows()) ?? readTaskFile()));
+}
+
+export function summarizeHomeTasks(tasks: StackarrTask[]): StackarrTask[] {
+  let recent = 0;
+  return tasks.flatMap(({ id, commandName, commandLabel, queuedAt, status, reviewedAt, output }) => {
+    const active = status === 'running' || status === 'queued';
+    if (!active && ++recent > 8) return [];
+    return [
+      {
+        id,
+        commandName,
+        commandLabel,
+        queuedAt,
+        status,
+        reviewedAt,
+        ...(active && output ? { output: output.slice(-2048) } : {})
+      }
+    ];
+  });
 }
 
 export function readTasks(): StackarrTask[] {

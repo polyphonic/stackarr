@@ -746,7 +746,7 @@ function hostnameLabel(name: string) {
   }
 
   if (name === 'stackarr') {
-    return 'stackarr';
+    return 'app';
   }
 
   if (name === 'tinymediamanager') {

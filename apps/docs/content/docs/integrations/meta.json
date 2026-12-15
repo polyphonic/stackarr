@@ -32,7 +32,9 @@
     "youtarr",
     "---Services---",
     "cloudflare",
+    "warp",
     "docker",
+    "friends-access",
     "postgres",
     "redis"
   ]

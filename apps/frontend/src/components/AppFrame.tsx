@@ -9,12 +9,7 @@ import styles from './AppFrame.module.css';
 import { icons } from './icons';
 import { ServiceLogo } from './ServiceLogo';
 import { StackarrMark } from './StackarrMark';
-import {
-  loadServiceFavorites,
-  type ServiceFavorite,
-  subscribeServiceFavorites,
-  writeServiceFavorites
-} from './serviceFavorites';
+import { type ServiceFavorite, subscribeServiceFavorites, writeServiceFavorites } from './serviceFavorites';
 import { SearchInput } from './ui';
 
 type NavItem = { href: string; label: string; icon: typeof icons.dashboard };
@@ -28,6 +23,7 @@ const appNav: NavGroup[] = [
     items: [
       { href: '/', label: 'Home', icon: icons.dashboard },
       { href: '/stack/services', label: 'Apps', icon: icons.stack },
+      { href: '/instances', label: 'Draft Instances', icon: icons.stack },
       { href: '/activity/queue', label: 'Activity', icon: icons.activity },
       { href: '/containers', label: 'Containers', icon: icons.containers },
       { href: '/agent', label: 'Agents', icon: icons.manage },
@@ -64,17 +60,8 @@ export function AppFrame({
     setSidebarCollapsed(window.localStorage.getItem('stackarr-sidebar-collapsed') === 'true');
   }, []);
 
-  useEffect(() => {
-    let mounted = true;
-    void loadServiceFavorites().then((next) => {
-      if (mounted) setFavorites(next);
-    });
-    const unsubscribe = subscribeServiceFavorites(setFavorites);
-    return () => {
-      mounted = false;
-      unsubscribe();
-    };
-  }, []);
+  useEffect(() => setFavorites(initialFavorites), [initialFavorites]);
+  useEffect(() => subscribeServiceFavorites(setFavorites), []);
 
   async function moveFavorite(name: string, targetIndex: number) {
     const sourceIndex = favorites.findIndex((favorite) => favorite.name === name);

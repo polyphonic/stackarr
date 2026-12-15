@@ -15,13 +15,26 @@ import { Description, Label, Switch } from '@stackarr/ui';
 import { toast } from '@stackarr/ui/toast';
 import { useMemo, useState } from 'react';
 import { stackarrFetch, storeStackarrApiKeyFromBody } from './clientApi';
+import { MediaLocationSummary } from './MediaLocationSummary';
+import { MediaSubfolderInput, rebaseMediaSubfolder } from './MediaSubfolderInput';
 import { PathInput } from './PathPicker';
+import { PrivacyControls, type PrivacyProvider, privacyConfig } from './PrivacyControls';
 import styles from './SetupWizard.module.css';
 import { TaskProgressView, useLiveTasks } from './TaskProgress';
 
 type SetupMode = 'fresh' | 'restore' | 'migrate';
 
-const steps = ['Welcome', 'Storage', 'Choose Apps', 'Playback', 'Requests', 'Account', 'Review', 'Run Setup'];
+const steps = [
+  'Welcome',
+  'Storage',
+  'Choose Apps',
+  'Playback',
+  'Requests',
+  'Privacy',
+  'Account',
+  'Review',
+  'Run Setup'
+];
 
 const maintainerrCleanupPresetChoices = [
   {
@@ -52,6 +65,9 @@ const rommMetadataProviderLinks = {
 
 type SetupState = {
   mediaRoot: string;
+  mediaPathLayout?: string;
+  appDataRoot?: string;
+  tdarrCacheRoot?: string;
   musicRoot: string;
   downloadsRoot: string;
   torrentArchiveRoot: string;
@@ -105,6 +121,10 @@ type SetupState = {
   globalEmail: string;
   databaseMode: string;
   preferredTorrentClient: string;
+  privacyProvider: PrivacyProvider;
+  wireguardConfig: string;
+  cloudflareAccountId: string;
+  cloudflareApiToken: string;
   seerrBindIp: string;
   transmissionBindIp: string;
   qbittorrentBindIp: string;
@@ -168,6 +188,10 @@ const defaults: SetupState = {
   globalEmail: '',
   databaseMode: 'app-default',
   preferredTorrentClient: 'transmission',
+  privacyProvider: 'off',
+  wireguardConfig: '',
+  cloudflareAccountId: '',
+  cloudflareApiToken: '',
   seerrBindIp: '127.0.0.1',
   transmissionBindIp: '127.0.0.1',
   qbittorrentBindIp: '127.0.0.1',
@@ -237,6 +261,7 @@ export function SetupWizard({ initialDefaults = {} }: { initialDefaults?: Partia
     const rommPlaymatchEnabled = rommPreset === 'twitch' || (rommPreset === 'custom' && state.rommPlaymatchApiEnabled);
     const config: Record<string, string> = {
       MEDIA_ROOT: state.mediaRoot,
+      ...(state.mediaPathLayout ? { MEDIA_PATH_LAYOUT: state.mediaPathLayout } : {}),
       MUSIC_ROOT: state.musicRoot,
       DOWNLOADS_ROOT: state.downloadsRoot,
       TORRENT_ARCHIVE_ROOT: state.torrentArchiveRoot,
@@ -321,6 +346,12 @@ export function SetupWizard({ initialDefaults = {} }: { initialDefaults?: Partia
       USER_EMAIL: state.globalEmail,
       STACKARR_DATABASE_MODE: state.databaseMode,
       PREFERRED_TORRENT_CLIENT: state.preferredTorrentClient,
+      ...privacyConfig(
+        state.privacyProvider,
+        state.wireguardConfig,
+        state.cloudflareAccountId,
+        state.cloudflareApiToken
+      ),
       SEERR_BIND_IP: state.seerrBindIp,
       TRANSMISSION_BIND_IP: state.transmissionBindIp,
       QBITTORRENT_BIND_IP: state.qbittorrentBindIp,
@@ -351,10 +382,6 @@ export function SetupWizard({ initialDefaults = {} }: { initialDefaults?: Partia
       ROMM_WEB_PORT: '7583',
       ROMM_CONTAINER_PORT: '8080',
       ROMM_LIBRARY_ROOT: rommLibraryRoot,
-      ROMM_STEAM_LIBRARY_ENABLED: 'false',
-      ROMM_STEAM_MAC_LIBRARY_ROOT: '',
-      ROMM_STEAM_WINDOWS_LIBRARY_ROOT: '',
-      ROMM_STEAM_LINUX_LIBRARY_ROOT: '',
       ROMM_ASSETS_ROOT: '',
       ROMM_CONFIG_ROOT: '',
       ROMM_RESOURCES_ROOT: '',
@@ -464,7 +491,13 @@ export function SetupWizard({ initialDefaults = {} }: { initialDefaults?: Partia
 
   const reviewItems = useMemo(
     () => [
-      ['Media library', state.mediaRoot],
+      ['Media folder on host', state.mediaRoot],
+      ...(state.mediaPathLayout === 'shared'
+        ? ([
+            ['Movie folder', 'Movies'],
+            ['TV folder', 'TV Shows']
+          ] as [string, string][])
+        : []),
       ['Music library', state.musicRoot],
       ['Downloads', state.downloadsRoot],
       ['Backups', state.backupRoot],
@@ -531,7 +564,13 @@ export function SetupWizard({ initialDefaults = {} }: { initialDefaults?: Partia
       ['Music profile', musicProfileName(state.musicProfilePreset)],
       ['Database mode', state.databaseMode === 'postgres' ? 'Shared Postgres' : 'App defaults'],
       ['Torrent client', state.preferredTorrentClient],
-      ['Startup', 'Docker restart policy'],
+      [
+        'Download and indexer privacy',
+        state.privacyProvider === 'off'
+          ? 'Off (home IP may be visible)'
+          : `${state.privacyProvider === 'warp' ? 'Cloudflare WARP' : 'Gluetun WireGuard'} (verify after setup)`
+      ],
+      ['Startup', state.privacyProvider === 'off' ? 'Docker restart policy' : 'Run stackarr up after a restart'],
       ['Backup automation', state.installBackup ? 'Install weekly Sunday backups' : 'Disabled'],
       ['Updates', state.installUpdates ? 'Enable weekly update automation' : 'Manual updates'],
       ['Agent connection', 'Connect from your chat client after setup']
@@ -548,7 +587,14 @@ export function SetupWizard({ initialDefaults = {} }: { initialDefaults?: Partia
   );
 
   function update<K extends keyof SetupState>(key: K, value: SetupState[K]) {
-    setState((currentState) => ({ ...currentState, [key]: value }));
+    setState((currentState) => {
+      const next = { ...currentState, [key]: value };
+      if (key === 'mediaRoot' && typeof value === 'string' && currentState.mediaPathLayout === 'shared') {
+        next.downloadsRoot = rebaseMediaSubfolder(currentState.mediaRoot, value, currentState.downloadsRoot);
+        next.musicRoot = rebaseMediaSubfolder(currentState.mediaRoot, value, currentState.musicRoot);
+      }
+      return next;
+    });
   }
 
   function toggleMaintainerrCleanupPreset(preset: string, checked: boolean) {
@@ -611,6 +657,7 @@ export function SetupWizard({ initialDefaults = {} }: { initialDefaults?: Partia
     }
 
     storeStackarrApiKeyFromBody(body);
+    setState((previous) => ({ ...previous, cloudflareApiToken: '', wireguardConfig: '' }));
     setMessage(successMessage);
     toast.success(successMessage, { id: toastId });
     return true;
@@ -926,18 +973,52 @@ export function SetupWizard({ initialDefaults = {} }: { initialDefaults?: Partia
         )}
         {current === 'Storage' && (
           <div className={styles.form}>
+            <p>
+              Choose the Media folder on your host.{' '}
+              {state.mediaPathLayout === 'shared'
+                ? 'Movies and TV Shows live inside it.'
+                : 'Existing installations keep their current library layout.'}
+            </p>
             <label>
-              Media Root
+              Media folder on host
               <PathInput value={state.mediaRoot} onChange={(value) => update('mediaRoot', value)} />
             </label>
-            <label>
-              Music Root
-              <PathInput value={state.musicRoot} onChange={(value) => update('musicRoot', value)} />
-            </label>
-            <label>
-              Downloads Root
-              <PathInput value={state.downloadsRoot} onChange={(value) => update('downloadsRoot', value)} />
-            </label>
+            {state.mediaPathLayout === 'shared' ? (
+              <>
+                <MediaSubfolderInput
+                  label="Music"
+                  root={state.mediaRoot}
+                  value={state.musicRoot}
+                  defaultFolder="Music"
+                  onChange={(value) => update('musicRoot', value)}
+                />
+                <MediaSubfolderInput
+                  label="Downloads"
+                  root={state.mediaRoot}
+                  value={state.downloadsRoot}
+                  defaultFolder="Downloads"
+                  onChange={(value) => update('downloadsRoot', value)}
+                />
+              </>
+            ) : (
+              <>
+                <label>
+                  Music folder on host
+                  <PathInput value={state.musicRoot} onChange={(value) => update('musicRoot', value)} />
+                </label>
+                <label>
+                  Downloads folder on host
+                  <PathInput value={state.downloadsRoot} onChange={(value) => update('downloadsRoot', value)} />
+                </label>
+              </>
+            )}
+            <MediaLocationSummary
+              media={state.mediaRoot}
+              downloads={state.downloadsRoot}
+              scratch={state.tdarrCacheRoot || `${state.downloadsRoot}/transcodes`}
+              appData={state.appDataRoot}
+              shared={state.mediaPathLayout === 'shared'}
+            />
             <label>
               Torrent Archive Root
               <PathInput value={state.torrentArchiveRoot} onChange={(value) => update('torrentArchiveRoot', value)} />
@@ -1334,6 +1415,19 @@ export function SetupWizard({ initialDefaults = {} }: { initialDefaults?: Partia
               </div>
             )}
           </div>
+        )}
+        {current === 'Privacy' && (
+          <PrivacyControls
+            provider={state.privacyProvider}
+            onProviderChange={(value) => update('privacyProvider', value)}
+            wireguard={state.wireguardConfig}
+            onWireguardChange={(value) => update('wireguardConfig', value)}
+            accountId={state.cloudflareAccountId}
+            onAccountIdChange={(value) => update('cloudflareAccountId', value)}
+            token={state.cloudflareApiToken}
+            onTokenChange={(value) => update('cloudflareApiToken', value)}
+            showStatus
+          />
         )}
         {current === 'Account' && (
           <div className={styles.form}>

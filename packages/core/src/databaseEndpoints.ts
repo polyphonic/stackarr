@@ -91,9 +91,14 @@ export function projectDatabaseEndpoints(env: StackarrEnv): StackarrEnv {
   const pgUrls: Array<[string, string, string[]]> = [
     'STACKARR_DATABASE_URL',
     'STACKARR_LOG_DATABASE_URL',
-    'BOOKORBIT_DATABASE_URL',
-    'TRACEARR_DATABASE_URL'
+    // Tracearr can own an independent URL even with Stackarr's managed database.
+    'BOOKORBIT_DATABASE_URL'
   ].map((key) => [key, 'database', ['postgres:', 'postgresql:']]);
+  // Keep opaque, app-owned URLs intact, but enforce the managed port on our alias.
+  const tracearr = env.TRACEARR_DATABASE_URL;
+  if (tracearr && URL.canParse(tracearr) && new URL(tracearr).hostname === 'database') {
+    pgUrls.push(['TRACEARR_DATABASE_URL', 'database', ['postgres:', 'postgresql:']]);
+  }
   managed(env, 'POSTGRES', 'POSTGRES_HOST', pgHosts, pgUrls);
   managed(
     env,

@@ -449,6 +449,20 @@ const serviceIntegrationDefinitions = [
       'Stackarr provisions one private Redis service for compatible apps such as Tracearr, Immich, and RomM, persists its durable data, monitors the container, and keeps it off the public service-link surface.'
   },
   {
+    slug: 'warp',
+    name: 'Cloudflare WARP VPN',
+    logo: 'cloudflare',
+    category: 'Outbound VPN',
+    role: 'Download and search privacy',
+    hero: 'Route the selected torrent client, Prowlarr and optional FlareSolverr through a VPN without changing how Plex connects.',
+    whatItDoes: [
+      'Supports managed Cloudflare enrollment or a separate standalone worker for an existing device.',
+      'Provides a VPN exit address for traffic actually sent through the tunnel.'
+    ],
+    stackarr:
+      'Choose a provider in Privacy. Check each app after applying. Starting a standalone WARP worker alone does not route apps.'
+  },
+  {
     slug: 'cloudflare',
     name: 'Cloudflare',
     logo: 'cloudflare',
@@ -462,10 +476,23 @@ const serviceIntegrationDefinitions = [
     ],
     stackarr:
       'Stackarr keeps Cloudflare routing explicit: setup and settings map hostnames to services such as Pulsarr or BookOrbit, and agent tools can inspect or update routes with clear confirmation.'
+  },
+  {
+    slug: 'friends-access',
+    name: 'Friends Access',
+    logo: 'cloudflare',
+    category: 'Remote access',
+    role: 'Optional signed policy reconciliation',
+    hero: 'A separate opt-in command can reconcile a dedicated Friends Access policy from a signed complete email snapshot.',
+    whatItDoes: [
+      'Checks exact application attachments and policy identity before a write.',
+      'Preserves owner and pre-existing pins while revoking only emails previously synchronized by this command.'
+    ],
+    stackarr: 'This feature is disabled by default and never infers Plex membership from playback or watchlist events.'
   }
 ] satisfies ServiceIntegration[];
 
-const serviceSlugs = new Set(['cloudflare', 'docker', 'postgres', 'redis']);
+const serviceSlugs = new Set(['cloudflare', 'docker', 'friends-access', 'postgres', 'redis', 'warp']);
 const compareIntegrationNames = (left: ServiceIntegration, right: ServiceIntegration) =>
   left.name.localeCompare(right.name, 'en', { numeric: true, sensitivity: 'base' });
 

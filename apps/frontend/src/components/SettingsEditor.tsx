@@ -17,7 +17,10 @@ import { useId, useState } from 'react';
 import { CloudflareEmailAllowlist } from './CloudflareEmailAllowlist';
 import { stackarrFetch, storeStackarrApiKeyFromBody } from './clientApi';
 import { DatabaseSetup, databaseEndpointError, databaseSetupChanged, databaseSetupKeys } from './DatabaseSetup';
+import { MediaLocationSummary } from './MediaLocationSummary';
+import { MediaSubfolderInput, rebaseMediaSubfolder } from './MediaSubfolderInput';
 import { PathInput } from './PathPicker';
+import { PrivacyControls, type PrivacyProvider } from './PrivacyControls';
 import styles from './SettingsEditor.module.css';
 
 type Props = {
@@ -30,6 +33,7 @@ type CloudflareRoute = {
   hostname: string;
   service: string;
   access?: boolean;
+  policy_id?: string;
 };
 
 type SelectOption = string | { value: string; label: string };
@@ -49,10 +53,7 @@ const storageEnvKeys = [
   'DOWNLOADS_ROOT',
   'BACKUP_ROOT',
   'GAMES_ROOT',
-  'ROMM_LIBRARY_ROOT',
-  'ROMM_STEAM_MAC_LIBRARY_ROOT',
-  'ROMM_STEAM_WINDOWS_LIBRARY_ROOT',
-  'ROMM_STEAM_LINUX_LIBRARY_ROOT'
+  'ROMM_LIBRARY_ROOT'
 ] as const;
 const mediaProfilePresetOptions = ['lite', 'balanced'];
 const musicProfilePresetOptions = ['lossless', 'lossy'];
@@ -91,7 +92,7 @@ const accountPasswordKeys = [
   'TINYMEDIAMANAGER_PASSWORD',
   'TRACEARR_ADMIN_PASSWORD'
 ];
-const securityServices: SecurityServiceTarget[] = [
+const credentialTargets: SecurityServiceTarget[] = [
   {
     id: 'all-postgres',
     label: 'All managed Postgres roles',
@@ -218,6 +219,13 @@ const securityServices: SecurityServiceTarget[] = [
     databaseKeys: ['DATABASE_SUPERUSER_PASSWORD']
   }
 ];
+// Shared logins are rotated together from Account, not one alias at a time.
+const securityServices = credentialTargets
+  .map((service) => ({
+    ...service,
+    accessKeys: service.accessKeys?.filter((key) => !accountPasswordKeys.includes(key))
+  }))
+  .filter((service) => service.accessKeys?.length || service.databaseKeys?.length);
 const cloudflareServiceOptions = [
   'pulsarr',
   'tdarr',
@@ -293,7 +301,16 @@ export function SettingsEditor({ section, env, settings }: Props) {
   }
 
   function updateEnv(key: string, value: string) {
-    setDraftEnv((current) => ({ ...current, [key]: value }));
+    setDraftEnv((current) =>
+      key === 'MEDIA_ROOT' && current.MEDIA_PATH_LAYOUT === 'shared'
+        ? {
+            ...current,
+            MEDIA_ROOT: value,
+            MUSIC_ROOT: rebaseMediaSubfolder(current.MEDIA_ROOT || '', value, current.MUSIC_ROOT || ''),
+            DOWNLOADS_ROOT: rebaseMediaSubfolder(current.MEDIA_ROOT || '', value, current.DOWNLOADS_ROOT || '')
+          }
+        : { ...current, [key]: value }
+    );
   }
 
   function updateEnvBool(key: string, value: boolean) {
@@ -322,6 +339,13 @@ export function SettingsEditor({ section, env, settings }: Props) {
   const separate4kEnabled = envBool('ENABLE_4K_SERVARR', draftSettings.profiles.preferSeparateHd4kInstances);
   const telemetryFeatureEnabled = true;
   const advancedEnvKeys = Object.keys(draftEnv)
+    .filter(
+      (key) =>
+        key !== 'ENABLE_WARP' &&
+        !key.startsWith('WARP_') &&
+        !accountPasswordKeys.includes(key) &&
+        !['PRIVACY_PROVIDER', 'GLUETUN_WIREGUARD_CONFIG', 'CLOUDFLARE_API_TOKEN'].includes(key)
+    )
     .filter((key) => /^[A-Z][A-Z0-9_]*$/.test(key))
     .filter((key) => telemetryFeatureEnabled || !key.startsWith('STACKARR_TELEMETRY_'))
     .sort();
@@ -361,11 +385,16 @@ export function SettingsEditor({ section, env, settings }: Props) {
     nextSettings: StackarrSettings = draftSettings,
     currentPassword?: string
   ) {
+    const safeConfig = { ...config };
+    if (safeConfig.CLOUDFLARE_API_TOKEN === env.CLOUDFLARE_API_TOKEN || !safeConfig.CLOUDFLARE_API_TOKEN)
+      delete safeConfig.CLOUDFLARE_API_TOKEN;
+    if (safeConfig.GLUETUN_WIREGUARD_CONFIG === env.GLUETUN_WIREGUARD_CONFIG || !safeConfig.GLUETUN_WIREGUARD_CONFIG)
+      delete safeConfig.GLUETUN_WIREGUARD_CONFIG;
     const response = await stackarrFetch('/api/v1/config/stackarr', {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        config,
+        config: safeConfig,
         settings: nextSettings,
         confirmTelemetry: nextSettings.telemetry.enabled && !settings.telemetry.enabled,
         ...(currentPassword !== undefined ? { currentPassword } : {})
@@ -430,6 +459,13 @@ export function SettingsEditor({ section, env, settings }: Props) {
     if (response.ok) {
       setSavedDatabaseEnv(draftEnv);
       setGeneralCurrentPassword('');
+      if (section === 'connect') {
+        setDraftEnv((current) => ({
+          ...current,
+          GLUETUN_WIREGUARD_CONFIG: env.GLUETUN_WIREGUARD_CONFIG ?? '',
+          CLOUDFLARE_API_TOKEN: env.CLOUDFLARE_API_TOKEN ?? ''
+        }));
+      }
       let telemetryMessage = '';
       if (draftSettings.telemetry.enabled && !settings.telemetry.enabled) {
         const heartbeat = await stackarrFetch('/api/v1/telemetry/heartbeat', { method: 'POST' });
@@ -724,7 +760,8 @@ export function SettingsEditor({ section, env, settings }: Props) {
       .map((route) => ({
         hostname: normalizeHostname(route.hostname),
         service: route.service || 'pulsarr',
-        access: route.access ?? defaultCloudflareRouteAccess(route.service)
+        access: route.access ?? defaultCloudflareRouteAccess(route.service),
+        ...(route.policy_id ? { policy_id: route.policy_id } : {})
       }))
       .filter((route) => route.hostname || route.service);
 
@@ -768,19 +805,52 @@ export function SettingsEditor({ section, env, settings }: Props) {
       {section === 'mediamanagement' && (
         <FormGrid>
           <Path
-            label="Media Root"
+            label="Media folder on host"
             value={envValue('MEDIA_ROOT')}
             onChange={(value) => updateEnv('MEDIA_ROOT', value)}
           />
-          <Path
-            label="Music Root"
-            value={envValue('MUSIC_ROOT')}
-            onChange={(value) => updateEnv('MUSIC_ROOT', value)}
-          />
-          <Path
-            label="Downloads Root"
-            value={envValue('DOWNLOADS_ROOT')}
-            onChange={(value) => updateEnv('DOWNLOADS_ROOT', value)}
+          <p>
+            {envValue('MEDIA_PATH_LAYOUT') === 'shared'
+              ? 'Movies and TV Shows are folders inside Media. Changing this host path does not move files.'
+              : 'This installation uses its existing media paths. Changing the host folder does not migrate files or switch the library layout.'}
+          </p>
+          {envValue('MEDIA_PATH_LAYOUT') === 'shared' ? (
+            <>
+              <MediaSubfolderInput
+                label="Music"
+                root={envValue('MEDIA_ROOT')}
+                value={envValue('MUSIC_ROOT')}
+                defaultFolder="Music"
+                onChange={(value) => updateEnv('MUSIC_ROOT', value)}
+              />
+              <MediaSubfolderInput
+                label="Downloads"
+                root={envValue('MEDIA_ROOT')}
+                value={envValue('DOWNLOADS_ROOT')}
+                defaultFolder="Downloads"
+                onChange={(value) => updateEnv('DOWNLOADS_ROOT', value)}
+              />
+            </>
+          ) : (
+            <>
+              <Path
+                label="Music folder on host"
+                value={envValue('MUSIC_ROOT')}
+                onChange={(value) => updateEnv('MUSIC_ROOT', value)}
+              />
+              <Path
+                label="Downloads folder on host"
+                value={envValue('DOWNLOADS_ROOT')}
+                onChange={(value) => updateEnv('DOWNLOADS_ROOT', value)}
+              />
+            </>
+          )}
+          <MediaLocationSummary
+            media={envValue('MEDIA_ROOT')}
+            downloads={envValue('DOWNLOADS_ROOT')}
+            scratch={envValue('TDARR_CACHE_ROOT')}
+            appData={envValue('CONFIG_ROOT')}
+            shared={envValue('MEDIA_PATH_LAYOUT') === 'shared'}
           />
           <Path
             label="Torrent Archive Root"
@@ -792,9 +862,9 @@ export function SettingsEditor({ section, env, settings }: Props) {
             Migrate and verify existing archives first; then, on the authoritative host runtime, run{' '}
             <code>stackarr service apply radarr sonarr</code> (and separately apply enabled radarr4k, sonarr4k and
             lidarr). The controller's archive bind must also be updated for custom-root backup coverage with a
-            separately planned <code>stackarr service apply app</code>; this may recreate the controller. Service apply
-            can reconcile the shared database; inspect the plan and health before proceeding. Do not use Start stack as
-            an archive migration.
+            separately planned <code>stackarr service apply stackarr</code>; this may recreate the controller. Service
+            apply can reconcile the shared database; inspect the plan and health before proceeding. Do not use Start
+            stack as an archive migration.
           </p>
           <Path
             label="Backup Root"
@@ -1251,16 +1321,56 @@ export function SettingsEditor({ section, env, settings }: Props) {
         <div className={styles.connectLayout}>
           <section className={styles.connectSection}>
             <div className={styles.connectHeading}>
+              <h3>Download and indexer privacy</h3>
+              <p>
+                Choose a VPN for the torrent client and indexer tools only. Save changes below, then apply on the Docker
+                host.
+              </p>
+            </div>
+            <PrivacyControls
+              provider={
+                (['warp', 'gluetun'].includes(envValue('PRIVACY_PROVIDER'))
+                  ? envValue('PRIVACY_PROVIDER')
+                  : 'off') as PrivacyProvider
+              }
+              onProviderChange={(value) => updateEnv('PRIVACY_PROVIDER', value)}
+              wireguard={
+                envValue('GLUETUN_WIREGUARD_CONFIG') === (env.GLUETUN_WIREGUARD_CONFIG ?? '')
+                  ? ''
+                  : envValue('GLUETUN_WIREGUARD_CONFIG')
+              }
+              onWireguardChange={(value) => updateEnv('GLUETUN_WIREGUARD_CONFIG', value)}
+              credentialsInConnector
+              showStatus
+            />
+            {protectedEnvPasswordChanged && (
+              <FormGrid>
+                <Password
+                  label="Current Admin Password"
+                  value={generalCurrentPassword}
+                  autoComplete="current-password"
+                  error={currentAdminPasswordError(generalCurrentPassword)}
+                  onChange={setGeneralCurrentPassword}
+                />
+              </FormGrid>
+            )}
+          </section>
+          <section className={styles.connectSection}>
+            <div className={styles.connectHeading}>
               <h3>Cloudflare connector</h3>
               <p>
-                Connect the account Stackarr uses to manage the tunnel. The API token needs Tunnel Edit, Access Policies
-                Edit, Zero Trust Edit, Zone Read, and DNS Edit.
+                WARP and tunnels share one API token. Leave the field blank to keep the saved token. For tunnels and
+                public routes, keep Tunnel Edit, Access Policies Edit, Zero Trust Edit, Zone Read and DNS Edit.
               </p>
             </div>
             <FormGrid>
               <Password
                 label="Cloudflare API Token"
-                value={envValue('CLOUDFLARE_API_TOKEN')}
+                value={
+                  envValue('CLOUDFLARE_API_TOKEN') === (env.CLOUDFLARE_API_TOKEN ?? '')
+                    ? ''
+                    : envValue('CLOUDFLARE_API_TOKEN')
+                }
                 onChange={(value) => updateEnv('CLOUDFLARE_API_TOKEN', value)}
               />
               <Text
@@ -1542,7 +1652,7 @@ export function SettingsEditor({ section, env, settings }: Props) {
               </span>
               <div>
                 <h3>Service Credentials</h3>
-                <p>Change an individual service login or a managed Postgres role password.</p>
+                <p>Change database credentials here. To change the shared app password, go to Account.</p>
               </div>
             </div>
             <FormGrid>
@@ -2145,6 +2255,12 @@ function isSecretEnvKey(key: string) {
 }
 
 function protectedEnvChangeRequiresCurrentPassword(draftEnv: StackarrEnv, currentEnv: StackarrEnv) {
+  if (
+    draftEnv.PRIVACY_PROVIDER !== currentEnv.PRIVACY_PROVIDER ||
+    draftEnv.CLOUDFLARE_ACCOUNT_ID !== currentEnv.CLOUDFLARE_ACCOUNT_ID ||
+    draftEnv.GLUETUN_WIREGUARD_CONFIG !== currentEnv.GLUETUN_WIREGUARD_CONFIG
+  )
+    return true;
   for (const [key, value] of Object.entries(draftEnv)) {
     if (!isCurrentPasswordProtectedEnvKey(key)) {
       continue;
@@ -2222,7 +2338,8 @@ function parseCloudflareRoutes(value: string): CloudflareRoute[] {
       .map((item) => ({
         hostname: normalizeHostname(String(item?.hostname ?? '')),
         service: String(item?.service ?? 'pulsarr').toLowerCase(),
-        access: parseCloudflareRouteAccess(item?.access, String(item?.service ?? 'pulsarr'))
+        access: parseCloudflareRouteAccess(item?.access, String(item?.service ?? 'pulsarr')),
+        policy_id: typeof item?.policy_id === 'string' ? item.policy_id : undefined
       }))
       .filter((route) => route.hostname || route.service);
   } catch {

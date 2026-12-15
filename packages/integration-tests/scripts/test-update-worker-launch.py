@@ -20,8 +20,8 @@ warn() { printf '%s\n' "$*"; }
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 stackarr_compose() {
     case "$*" in
-        *'config --format json') printf '%s\n' '{"services":{"app":{"image":"example/stackarr:stable"}}}'; return 0 ;;
-        *'ps --all -q app') return 0 ;;
+        *'config --format json') printf '%s\n' '{"services":{"stackarr":{"image":"example/stackarr:stable"}}}'; return 0 ;;
+        *'ps --all -q stackarr') return 0 ;;
     esac
     printf '%s\n' "$*" >> "$FIXTURE_CALLS"
     case "$*" in

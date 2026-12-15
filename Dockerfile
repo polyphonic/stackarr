@@ -45,7 +45,7 @@ RUN apk add --no-cache --upgrade apache2-utils bash curl docker-cli docker-cli-c
     && ln -s /opt/streamrip/bin/rip /usr/local/bin/rip
 
 # Release metadata changes frequently, so keep it after the stable runtime dependency layer.
-ARG STACKARR_VERSION=0.3.0-alpha.25 # x-release-please-version
+ARG STACKARR_VERSION=0.3.0-alpha.30 # x-release-please-version
 ARG STACKARR_CHANNEL=alpha
 ARG STACKARR_REVISION=unknown
 ARG STACKARR_TELEMETRY_ENDPOINT=
@@ -95,8 +95,8 @@ COPY --from=builder /app/packages/mcp ./packages/mcp
 COPY --from=builder /app/packages/agent-plugins ./packages/agent-plugins
 COPY --from=builder /app/skills ./skills
 
-RUN mkdir -p /stackarr-state /stackarr-config /stackarr-workspace \
-    && chown -R node:node /app /opt/streamrip /stackarr-state /stackarr-config /stackarr-workspace
+RUN mkdir -p /stackarr-links /stackarr-state /stackarr-config /stackarr-workspace \
+    && chown -R node:node /stackarr-links /app /opt/streamrip /stackarr-state /stackarr-config /stackarr-workspace
 
 EXPOSE 7777
 

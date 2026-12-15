@@ -47,7 +47,7 @@ export default async function SettingsPage() {
               href="/settings/connect"
               icon={icons.cloud}
               title="Remote Access"
-              description="Cloudflare tunnel routes, webhooks, and public URLs"
+              description="Cloudflare tunnel routes, WARP VPN status, webhooks, and public URLs"
             />
             <DestinationCard
               href="/settings/account"

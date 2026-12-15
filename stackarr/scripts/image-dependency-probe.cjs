@@ -105,7 +105,7 @@ function pgTargets(service, e) {
       database: e[base + db]
     }));
   }
-  if (service === 'app') {
+  if (service === 'stackarr' || service === 'app') {
     if (e.STACKARR_DATABASE_MODE !== 'postgres') return [];
     return [e.STACKARR_DATABASE_URL, e.STACKARR_LOG_DATABASE_URL].map((raw) =>
       raw ? urlTarget(raw, 'postgresql') : null
@@ -354,7 +354,7 @@ function requiredEnginesForService({ compose, env = process.env, service, projec
     let pg,
       redis,
       maria = false;
-    if (service === 'app')
+    if (service === 'stackarr' || service === 'app')
       pg = e.STACKARR_DATABASE_MODE === 'postgres' ? true : e.STACKARR_DATABASE_MODE === 'app-default' ? false : null;
     else if (['tracearr', 'bookorbit', 'immich'].includes(service)) pg = true;
     else if (['prowlarr', 'radarr', 'radarr4k', 'sonarr', 'sonarr4k', 'lidarr'].includes(service)) {

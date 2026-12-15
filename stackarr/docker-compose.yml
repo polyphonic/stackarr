@@ -1,6 +1,55 @@
 name: ${STACKARR_COMPOSE_PROJECT_NAME:-stackarr}
 
 services:
+  warp-resolver-init:
+    profiles: ['warp-manual']
+    image: ${WARP_IMAGE:-cloudflare/mesh:2026.10.0}
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    volumes:
+      - warp-resolver:/resolver
+    entrypoint: ['/bin/sh', '-ec']
+    command:
+      - |
+        test ! -L /resolver/resolv.conf
+        if ! test -e /resolver/resolv.conf; then
+          umask 022
+          printf 'nameserver 127.0.2.2\nnameserver 127.0.2.3\n' > /resolver/resolv.conf
+        fi
+        test -f /resolver/resolv.conf
+    restart: 'no'
+
+  # Retained, already-enrolled device only. Never selected by normal startup.
+  # No application shares this namespace; no ports or host routes are published.
+  warp:
+    profiles: ['warp-manual']
+    image: ${WARP_IMAGE:-cloudflare/mesh:2026.10.0}
+    environment:
+      SRCNAT_ENABLED: 'false'
+    volumes:
+      - warp-official-state:/var/lib/cloudflare-warp
+      - type: volume
+        source: warp-resolver
+        target: /etc/resolv.conf
+        volume:
+          subpath: resolv.conf
+    depends_on:
+      warp-resolver-init:
+        condition: service_completed_successfully
+    secrets:
+      - source: warp-mdm
+        target: /var/lib/cloudflare-warp/mdm.xml
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, SETUID, SETGID]
+    read_only: true
+    tmpfs: [/run, /run/dbus, /tmp, /var/log/cloudflare-warp]
+    security_opt: ['no-new-privileges:true']
+    restart: 'no'
+
   image-cleanup:
     profiles:
       - maintenance
@@ -167,7 +216,11 @@ services:
     ports:
       - "${DATABASE_BIND_IP:-127.0.0.1}:${DATABASE_HOST_PORT:-5433}:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DATABASE_SUPERUSER:-postgres} -d ${DATABASE_NAME:-postgres}"]
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${DATABASE_SUPERUSER:-postgres} -d ${DATABASE_NAME:-postgres}",
+        ]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -223,10 +276,6 @@ services:
       # The secure game importer only reads completed downloads and writes to RomM's library.
       - "${DOWNLOADS_ROOT:-./.stackarr/downloads}:/downloads:ro"
       - "${ROMM_LIBRARY_ROOT:-./.stackarr/media/Games}:/stackarr-romm-library:${QUESTARR_ROMM_LIBRARY_MOUNT_MODE:-ro}"
-      # Peer mounts preserve ../../Steam symlinks and never require new mountpoints inside the read-only library.
-      - "${ROMM_STEAM_MAC_LIBRARY_ROOT:-${ROMM_LIBRARY_ROOT:-./.stackarr/media/Games}}:/Steam:ro"
-      - "${ROMM_STEAM_WINDOWS_LIBRARY_ROOT:-${ROMM_LIBRARY_ROOT:-./.stackarr/media/Games}}:/SteamWindows:ro"
-      - "${ROMM_STEAM_LINUX_LIBRARY_ROOT:-${ROMM_LIBRARY_ROOT:-./.stackarr/media/Games}}:/SteamLinux:ro"
       - "${BACKUP_ROOT:-./.stackarr/backups}:${BACKUP_ROOT:-/stackarr-backups}"
       - "${PLEX_CONFIG_PATH:-/dev/null}:${PLEX_CONFIG_PATH:-/native-plex-config}:ro"
       - "${PLEX_PREFS_PATH:-/dev/null}:${PLEX_PREFS_PATH:-/native-plex-prefs}:ro"
@@ -259,11 +308,11 @@ services:
       PGID: ${PGID:-1000}
       TZ: ${TIMEZONE:-Etc/UTC}
       USER: ${USERNAME:-admin}
-      PASS: ${TRANSMISSION_PASSWORD:-${PASSWORD:-stackarr}}
-      TRANSMISSION_DOWNLOAD_DIR: /downloads/${DOWNLOAD_COMPLETE_NAME:-complete}
-      TRANSMISSION_INCOMPLETE_DIR: /downloads/${DOWNLOAD_INCOMPLETE_NAME:-incomplete}
+      PASS: ${PASSWORD:-${TRANSMISSION_PASSWORD:-}}
+      TRANSMISSION_DOWNLOAD_DIR: ${CONTAINER_DOWNLOADS_ROOT:-/downloads}/${DOWNLOAD_COMPLETE_NAME:-complete}
+      TRANSMISSION_INCOMPLETE_DIR: ${CONTAINER_DOWNLOADS_ROOT:-/downloads}/${DOWNLOAD_INCOMPLETE_NAME:-incomplete}
       TRANSMISSION_INCOMPLETE_DIR_ENABLED: "true"
-      TRANSMISSION_WATCH_DIR: /downloads/watch
+      TRANSMISSION_WATCH_DIR: ${CONTAINER_DOWNLOADS_ROOT:-/downloads}/watch
       TRANSMISSION_WATCH_DIR_ENABLED: "false"
       TRANSMISSION_RPC_AUTHENTICATION_REQUIRED: "true"
       TRANSMISSION_RPC_HOST_WHITELIST_ENABLED: "false"
@@ -532,7 +581,7 @@ services:
     restart: unless-stopped
 
   tdarr:
-    profiles: ["tdarr"]
+    profiles: ['tdarr']
     container_name: tdarr
     image: ${TDARR_IMAGE:-ghcr.io/haveagitgat/tdarr:latest}
     environment:
@@ -577,11 +626,7 @@ services:
       homepage.description: Media transcoding and health checks
       homepage.href: http://127.0.0.1:${TDARR_WEB_PORT:-8265}
     healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          'node -e "fetch(''http://127.0.0.1:8266/api/v2/status'',{headers:{''x-api-key'':process.env.apiKey||''''}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"',
-        ]
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:8266/api/v2/status',{headers:{'x-api-key':process.env.apiKey||''}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
       interval: 30s
       timeout: 5s
       retries: 5
@@ -607,7 +652,7 @@ services:
       org.opencontainers.image.title: Maintainerr
       org.opencontainers.image.description: Media library cleanup planning and collection management for Plex and Jellyfin.
       org.opencontainers.image.source: https://github.com/maintainerr/maintainerr
-      org.opencontainers.image.documentation: https://docs.maintainerr.info/latest/
+      org.opencontainers.image.documentation: https://docs.maintainerr.info
       homepage.name: Maintainerr
       homepage.description: Library cleanup planner
       homepage.href: http://127.0.0.1:${MAINTAINERR_PORT:-6246}
@@ -620,7 +665,7 @@ services:
     restart: unless-stopped
 
   cleanuparr:
-    profiles: ["cleanuparr"]
+    profiles: ['cleanuparr']
     image: ${CLEANUPARR_IMAGE:-ghcr.io/cleanuparr/cleanuparr:latest}
     container_name: cleanuparr
     restart: unless-stopped
@@ -630,7 +675,7 @@ services:
       UMASK: ${UMASK:-002}
       TZ: ${TIMEZONE:-Etc/UTC}
       PORT: 11011
-      BASE_PATH: ""
+      BASE_PATH: ''
       DATABASE_PROVIDER: ${CLEANUPARR_DATABASE_PROVIDER:-sqlite}
       POSTGRES_HOST: ${CLEANUPARR_POSTGRES_HOST:-database}
       POSTGRES_PORT: ${CLEANUPARR_POSTGRES_PORT:-5432}
@@ -638,7 +683,7 @@ services:
       POSTGRES_PASS: ${CLEANUPARR_POSTGRES_PASSWORD:-}
       POSTGRES_DB: ${CLEANUPARR_POSTGRES_DATABASE:-cleanuparr}
     ports:
-      - "${CLEANUPARR_BIND_IP:-127.0.0.1}:${CLEANUPARR_PORT:-11011}:11011"
+      - '${CLEANUPARR_BIND_IP:-127.0.0.1}:${CLEANUPARR_PORT:-11011}:11011'
     volumes:
       - ${APP_ROOT:-./.stackarr}/config/cleanuparr:/config
     depends_on:
@@ -647,11 +692,7 @@ services:
         required: false
     healthcheck:
       # A login challenge proves liveness, not credential correctness.
-      test:
-        [
-          "CMD-SHELL",
-          'code=$$(curl -s -o /dev/null -w ''%{http_code}'' --max-time 5 http://127.0.0.1:11011/api/health); test "$$code" = 200 || test "$$code" = 401',
-        ]
+      test: ["CMD-SHELL", "code=$$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:11011/api/health); test \"$$code\" = 200 || test \"$$code\" = 401"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -660,7 +701,7 @@ services:
       - no-new-privileges:true
 
   mosquitto:
-    profiles: ["mosquitto", "homeassistant", "frigate"]
+    profiles: ['mosquitto', 'homeassistant', 'frigate']
     container_name: mosquitto
     image: ${MOSQUITTO_IMAGE:-eclipse-mosquitto:2}
     mem_limit: 64m
@@ -700,18 +741,14 @@ services:
       - "${MOSQUITTO_CONFIG_ROOT:-${CONFIG_ROOT:-./.stackarr/config}/mosquitto}/data:/mosquitto/data"
       - "${MOSQUITTO_CONFIG_ROOT:-${CONFIG_ROOT:-./.stackarr/config}/mosquitto}/log:/mosquitto/log"
     healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          'mosquitto_sub -h 127.0.0.1 -p 1883 -u "$$MOSQUITTO_HOMEASSISTANT_USERNAME" -P "$$MOSQUITTO_HOMEASSISTANT_PASSWORD" -t ''$$SYS/broker/version'' -C 1 -W 5 >/dev/null',
-        ]
+      test: ["CMD-SHELL", "mosquitto_sub -h 127.0.0.1 -p 1883 -u \"$$MOSQUITTO_HOMEASSISTANT_USERNAME\" -P \"$$MOSQUITTO_HOMEASSISTANT_PASSWORD\" -t '$$SYS/broker/version' -C 1 -W 5 >/dev/null"]
       interval: 15s
       timeout: 8s
       retries: 5
     restart: unless-stopped
 
   homeassistant:
-    profiles: ["homeassistant"]
+    profiles: ['homeassistant']
     container_name: homeassistant
     image: ${HOMEASSISTANT_IMAGE:-ghcr.io/home-assistant/home-assistant:stable}
     mem_limit: 1g
@@ -728,11 +765,7 @@ services:
     security_opt:
       - no-new-privileges:true
     healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          'python3 -c "import urllib.request; urllib.request.urlopen(''http://127.0.0.1:8123/'', timeout=5)"',
-        ]
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8123/', timeout=5)\""]
       interval: 30s
       timeout: 8s
       retries: 10
@@ -740,7 +773,7 @@ services:
     restart: unless-stopped
 
   frigate:
-    profiles: ["frigate"]
+    profiles: ['frigate']
     container_name: frigate
     image: ${FRIGATE_IMAGE:-ghcr.io/blakeblackshear/frigate:0.18.0}
     shm_size: 128mb
@@ -885,13 +918,7 @@ services:
       homepage.description: Media-server monitoring
       homepage.href: http://127.0.0.1:${TRACEARR_PORT:-3000}
     healthcheck:
-      test:
-        [
-          "CMD",
-          "node",
-          "-e",
-          "fetch('http://127.0.0.1:3000/health',{signal:AbortSignal.timeout(4000)}).then(async r=>{const h=await r.json();process.exit(r.ok&&h.status==='ok'?0:1)}).catch(()=>process.exit(1))",
-        ]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health',{signal:AbortSignal.timeout(4000)}).then(async r=>{const h=await r.json();process.exit(r.ok&&h.status==='ok'?0:1)}).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       start_period: 120s
@@ -1171,9 +1198,6 @@ services:
         read_only: true
         bind:
           create_host_path: false
-      - "${ROMM_STEAM_MAC_LIBRARY_ROOT:-${ROMM_LIBRARY_ROOT:-./.stackarr/media/Games}}:/romm/Steam"
-      - "${ROMM_STEAM_WINDOWS_LIBRARY_ROOT:-${ROMM_LIBRARY_ROOT:-./.stackarr/media/Games}}:/romm/SteamWindows"
-      - "${ROMM_STEAM_LINUX_LIBRARY_ROOT:-${ROMM_LIBRARY_ROOT:-./.stackarr/media/Games}}:/romm/SteamLinux"
       - "${ROMM_ASSETS_ROOT:-./.stackarr/config/romm/assets}:/romm/assets"
       - "${ROMM_CONFIG_ROOT:-./.stackarr/config/romm/config}:/romm/config"
     ports:
@@ -1187,7 +1211,6 @@ services:
       org.opencontainers.image.title: RomM
       org.opencontainers.image.description: Private ROM manager and browser-play game library for Stackarr.
       org.opencontainers.image.source: https://github.com/rommapp/romm
-      com.stackarr.romm.steam-library-enabled: ${ROMM_STEAM_LIBRARY_ENABLED:-false}
       org.opencontainers.image.documentation: https://docs.romm.app/latest/Getting-Started/Quick-Start-Guide/
       homepage.name: RomM
       homepage.description: Private game library
@@ -1255,7 +1278,11 @@ services:
     volumes:
       - youtarr-db-data:/var/lib/mysql
     healthcheck:
-      test: ["CMD-SHELL", "mariadb-admin ping -h 127.0.0.1 --silent"]
+      test:
+        [
+          "CMD-SHELL",
+          "mariadb-admin ping -h 127.0.0.1 --silent",
+        ]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -1374,6 +1401,10 @@ services:
     restart: unless-stopped
 
 volumes:
+  warp-resolver:
+  warp-official-state:
+    external: true
+    name: ${WARP_STATE_VOLUME:-stackarr-warp-official-state}
   stackarr-state:
   redis-data:
   immich-model-cache:
@@ -1383,3 +1414,7 @@ volumes:
     name: ${COMPOSE_PROJECT_NAME:-stackarr}_flaresolverr-config
   romm-root:
     name: ${COMPOSE_PROJECT_NAME:-stackarr}_romm-root
+
+secrets:
+  warp-mdm:
+    file: ${WARP_MDM_FILE:-./warp-mdm.plist}
