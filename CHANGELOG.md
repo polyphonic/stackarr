@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.0-alpha.31](https://github.com/polyphonic/stackarr/compare/v0.3.0-alpha.30...v0.3.0-alpha.31) (2026-12-15)
+
+**Upgrading a guarded installation:** Refresh the host runtime and apply your selected configuration once before rebooting. This records the selected services for login recovery. Pulling only the controller image does not update the macOS login agent.
+
+### Added
+
+- **FileFlows:** Manage the service and export optional review-copy presets for manual import ([038fba8](https://github.com/polyphonic/stackarr/commit/038fba8041676c183620193b6c74107b546dd49f), [0afa476](https://github.com/polyphonic/stackarr/commit/0afa4768d747c4d95d64f2bbc482f604301d5dfe)).
+
+### Fixed
+
+- **Startup:** After an app swap, recover interrupted containers in dependency order from the selected Compose profiles. Preserve manual stops and skip retired profiles. Wait for independent PostgreSQL at login and verify OrbStack shutdown evidence before recovering a SIGTERM exit ([9ba806b](https://github.com/polyphonic/stackarr/commit/9ba806b7c13d90749c5ecd094677c8f36219e46d)).
+- **Dependencies:** Align React peer ranges with development ([9e420b1](https://github.com/polyphonic/stackarr/commit/9e420b1cf1025143a5167737c2dc923ec71a17e1)).
+
 ## [0.3.0-alpha.30](https://github.com/polyphonic/stackarr/compare/v0.3.0-alpha.29...v0.3.0-alpha.30) (2026-12-13)
 
 ### Fixed
