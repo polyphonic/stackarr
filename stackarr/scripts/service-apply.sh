@@ -43,7 +43,7 @@ runtime_service_enabled() {
 
 validate_runtime_service() {
     case "$1" in
-        stackarr|database|transmission|qbittorrent|prowlarr|sonarr|sonarr4k|radarr|radarr4k|bazarr|tinymediamanager|pulsarr|tdarr|maintainerr|cleanuparr|mosquitto|homeassistant|frigate|agregarr|tracearr|redis|seerr|plex|jellyfin|recyclarr|flaresolverr|lidarr|tidarr|bookorbit|romm|questarr|youtarr|youtarr-db|immich|immich-ml)
+        stackarr|database|transmission|qbittorrent|prowlarr|sonarr|sonarr4k|radarr|radarr4k|bazarr|tinymediamanager|pulsarr|fileflows|tdarr|maintainerr|cleanuparr|mosquitto|homeassistant|frigate|agregarr|tracearr|redis|seerr|plex|jellyfin|recyclarr|flaresolverr|lidarr|tidarr|bookorbit|romm|questarr|youtarr|youtarr-db|immich|immich-ml)
             return 0
             ;;
         *)
@@ -114,6 +114,7 @@ apply_service_runtime() {
         fi
 
         case "$service" in
+            fileflows) prepare_fileflows_mounts ;;
             tdarr)
                 ensure_dir "$CONFIG_ROOT/tdarr"
                 ensure_dir "$TDARR_CACHE_ROOT"

@@ -69,6 +69,7 @@ export type StackarrSettings = {
     enableTidarr: boolean;
     enableSeerr: boolean;
     enablePulsarr: boolean;
+    enableFileFlows: boolean;
     enableTdarr: boolean;
     enableMaintainerr: boolean;
     enableCleanuparr: boolean;
@@ -165,6 +166,7 @@ export const defaultSettings: StackarrSettings = {
     enableTidarr: true,
     enableSeerr: true,
     enablePulsarr: true,
+    enableFileFlows: false,
     enableTdarr: false,
     enableMaintainerr: false,
     enableCleanuparr: false,
@@ -270,6 +272,7 @@ function settingsFromEnv(env: StackarrEnv): StackarrSettingsPatch {
       enableTidarr: envFlag(env.ENABLE_TIDARR, defaultSettings.services.enableTidarr),
       enableSeerr: envFlag(env.ENABLE_SEERR, defaultSettings.services.enableSeerr),
       enablePulsarr: envFlag(env.ENABLE_PULSARR, defaultSettings.services.enablePulsarr),
+      enableFileFlows: envFlag(env.ENABLE_FILEFLOWS, defaultSettings.services.enableFileFlows),
       enableTdarr: envFlag(env.ENABLE_TDARR, defaultSettings.services.enableTdarr),
       enableMaintainerr: envFlag(env.ENABLE_MAINTAINERR, defaultSettings.services.enableMaintainerr),
       enableCleanuparr: envFlag(env.ENABLE_CLEANUPARR, defaultSettings.services.enableCleanuparr),

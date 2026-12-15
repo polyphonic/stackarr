@@ -76,6 +76,7 @@ test('setup profile keeps Pulsarr user routing out of vanilla setup', () => {
   assert.equal(profile.defaults.enableRomm, false);
   assert.equal(profile.defaults.enableQuestarr, false);
   assert.equal(profile.defaults.enableYoutarr, false);
+  assert.equal(profile.defaults.enableFileFlows, false);
   assert.deepEqual(profile.defaults.maintainerrCleanupPresets, []);
   assert.equal(profile.defaults.backupRetentionCount, 52);
   assert.equal('pulsarrHdLiteUsers' in profile.defaults, false);
@@ -135,6 +136,14 @@ test('dry-run setup config carries shared credentials without personal Pulsarr r
   assert.match(result.plan.notes.join('\n'), /Tracearr uses the shared Postgres\/TimescaleDB/i);
   assert.match(result.plan.notes.join('\n'), /Immich is optional photo-library functionality/i);
   assert.match(result.plan.notes.join('\n'), /RomM is optional private game-library functionality/i);
+});
+
+test('dry-run setup offers FileFlows independently of Tdarr and does not preconfigure processing', async () => {
+  const result = await setupMediaServerAction({ dryRun: true, enabledServices: ['fileflows'] });
+  assert.equal(result.plan.config.ENABLE_FILEFLOWS, 'true');
+  assert.equal(result.plan.config.ENABLE_TDARR, 'false');
+  assert.equal(result.plan.config.FILEFLOWS_API_TOKEN, undefined);
+  assert.match(result.plan.notes.join('\n'), /FileFlows is optional and ships with no libraries or flows/);
 });
 
 test('dry-run setup wires Cleanuparr as an optional download security service', async () => {

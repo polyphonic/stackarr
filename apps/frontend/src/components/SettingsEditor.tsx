@@ -227,6 +227,7 @@ const securityServices = credentialTargets
   .filter((service) => service.accessKeys?.length || service.databaseKeys?.length);
 const cloudflareServiceOptions = [
   'pulsarr',
+  'fileflows',
   'tdarr',
   'maintainerr',
   'tracearr',

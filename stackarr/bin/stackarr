@@ -118,6 +118,10 @@ case "$cmd" in
         shift || true
         exec "$ROOT_DIR/scripts/youtarr.sh" "$@"
         ;;
+    fileflows)
+        shift
+        exec "$ROOT_DIR/scripts/fileflows.sh" "$@"
+        ;;
     tdarr)
         shift || true
         exec "$ROOT_DIR/scripts/tdarr.sh" "$@"
@@ -171,6 +175,8 @@ case "$cmd" in
         load_env
         case "${PRIVACY_PROVIDER:-off}" in
             warp)
+                source "$ROOT_DIR/lib/privacy.sh"
+                if privacy_check_managed_warp; then exit 0; fi
                 export CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID STATE_ROOT COMPOSE_PROJECT_NAME
                 exec python3 -IB "$ROOT_DIR/scripts/privacy_cloudflare.py" check
                 ;;
@@ -352,6 +358,7 @@ Stackarr commands:
   stackarr romm status|url|open|enable|disable|metadata apply
   stackarr questarr status|url|open|enable|disable|apply|configure
   stackarr youtarr status|url|open|enable|disable|apply
+  stackarr fileflows status|url|open|enable|disable|apply
   stackarr tdarr status|url|open|enable|disable|apply|configure
   stackarr service apply <compose-service> [compose-service...]
   stackarr requests apply|clear
@@ -359,7 +366,7 @@ Stackarr commands:
   stackarr plex-check
   stackarr portless apply|install|status|uninstall
   stackarr cloudflare install|start|stop|status|delete|uninstall
-  stackarr privacy check  (check saved provider settings without applying them)
+  stackarr privacy check  (check the installed route or saved provider settings without applying changes)
   stackarr warp start  (standalone VPN, existing device only)
   stackarr startup install|uninstall
   stackarr backup install|uninstall|permissions|run|postgres status|test|run|run-due|export --output PATH

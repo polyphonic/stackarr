@@ -201,6 +201,12 @@ immich_database_extensions() {
 
 : "${DATABASE_SUPERUSER_PASSWORD:?DATABASE_SUPERUSER_PASSWORD is required}"
 
+if flag_enabled "${ENABLE_FILEFLOWS:-false}" && flag_enabled "${FILEFLOWS_POSTGRES_ENABLED:-false}"; then
+    postgres_mode_enabled || { echo 'FileFlows managed PostgreSQL requires Stackarr PostgreSQL mode' >&2; exit 1; }
+    : "${FILEFLOWS_POSTGRES_PASSWORD:?A dedicated FILEFLOWS_POSTGRES_PASSWORD is required}"
+    ensure_app_database fileflows fileflows "$FILEFLOWS_POSTGRES_PASSWORD" ""
+fi
+
 if postgres_mode_enabled; then
     ensure_servarr_databases "${STACKARR_POSTGRES_MAIN_DATABASE:-${STACKARR_POSTGRES_DATABASE:-stackarr-main}}" "${STACKARR_POSTGRES_LOG_DATABASE:-stackarr-log}" "${STACKARR_POSTGRES_USER:-stackarr}" "${STACKARR_POSTGRES_PASSWORD:-$DATABASE_SUPERUSER_PASSWORD}"
     ensure_servarr_databases "${PROWLARR_POSTGRES_MAIN_DATABASE:-prowlarr-main}" "${PROWLARR_POSTGRES_LOG_DATABASE:-prowlarr-log}" "${PROWLARR_POSTGRES_USER:-prowlarr}" "${PROWLARR_POSTGRES_PASSWORD:-$DATABASE_SUPERUSER_PASSWORD}"

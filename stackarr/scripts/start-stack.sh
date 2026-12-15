@@ -30,6 +30,7 @@ LOG_FILE="$LOG_ROOT/launchd/start-stack.log"
     if [[ "$(lowercase "${STACKARR_DATABASE_MODE:-}")" == "postgres" ]] && load_postgres_runtime_config; then
         write_compose_env_file
     fi
+    if optional_service_enabled fileflows; then prepare_fileflows_mounts; fi
     profile_args=()
     while IFS= read -r profile_arg; do
         profile_args+=("$profile_arg")

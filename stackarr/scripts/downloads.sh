@@ -241,7 +241,7 @@ preferences = {
     "rpc-username": sys.argv[5],
     "rpc-whitelist-enabled": False,
     "script-torrent-added-enabled": True,
-    "script-torrent-added-filename": "/config/hooks/transmission-delete-unsafe.sh",
+    "script-torrent-added-filename": "/config/hooks/transmission-delete-unsafe-added.sh",
     "script-torrent-done-enabled": True,
     "script-torrent-done-filename": "/config/hooks/transmission-delete-unsafe.sh",
     "seed-queue-enabled": bool(transmission_queueing.get("seedQueueEnabled", False)),
@@ -379,6 +379,8 @@ apply_transmission_preset() {
     ensure_dir "$CONFIG_ROOT/transmission/hooks"
     cp "$TRANSMISSION_UNSAFE_PAYLOAD_HOOK_SOURCE" "$unsafe_payload_hook_dest"
     chmod 755 "$unsafe_payload_hook_dest"
+    install -m 755 "$ROOT_DIR/scripts/hooks/transmission-delete-unsafe-added.sh" \
+        "$CONFIG_ROOT/transmission/hooks/transmission-delete-unsafe-added.sh"
 
     payload="$(transmission_preferences_payload "$desired_complete" "$desired_incomplete" "$desired_watch")"
     status="$(transmission_settings_status "$settings_file" "$payload")"

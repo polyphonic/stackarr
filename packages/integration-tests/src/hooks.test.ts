@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile as execFileCallback } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -28,7 +28,7 @@ test('Transmission preset retains shared incomplete staging and the unsafe hook'
   );
   assert.match(script, /"incomplete-dir": sys\.argv\[3\]/);
   assert.match(script, /"download-dir": sys\.argv\[2\]/);
-  assert.match(script, /"script-torrent-added-filename": "\/config\/hooks\/transmission-delete-unsafe\.sh"/);
+  assert.match(script, /"script-torrent-added-filename": "\/config\/hooks\/transmission-delete-unsafe-added\.sh"/);
   assert.match(script, /"script-torrent-done-filename": "\/config\/hooks\/transmission-delete-unsafe\.sh"/);
   assert.match(script, /cp "\$TRANSMISSION_UNSAFE_PAYLOAD_HOOK_SOURCE" "\$unsafe_payload_hook_dest"/);
   assert.match(
@@ -37,6 +37,117 @@ test('Transmission preset retains shared incomplete staging and the unsafe hook'
   );
   assert.match(script, /"movieCategory" "\$RADARR_CATEGORY"/);
   assert.match(script, /"tvCategory" "\$SONARR_CATEGORY"/);
+});
+
+test('Transmission quarantines only completed movie and TV PE payloads in configurable paths', async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'stackarr-quarantine-')));
+  try {
+    const done = path.join(root, 'Ready Files');
+    const pe = Buffer.alloc(320);
+    pe.write('MZ');
+    pe.writeUInt32LE(128, 60);
+    pe.write('PE\0\0', 128);
+    pe.writeUInt16LE(0x20b, 152);
+    const item = 'Example S01E01.mkv';
+    const quarantine = path.join(root, '.stackarr-quarantine');
+    const run = (dir: string, name: string, labels = '', hook = transmissionHook) =>
+      execFile('sh', [hook], {
+        env: {
+          PATH: process.env.PATH,
+          TRANSMISSION_DOWNLOAD_DIR: done,
+          SONARR_CATEGORY: 'TV Library',
+          RADARR_CATEGORY: 'Movie Library',
+          TR_TORRENT_DIR: dir,
+          TR_TORRENT_NAME: name,
+          TR_TORRENT_LABELS: labels
+        }
+      });
+    const rejected = (dir: string, name: string, labels = '') =>
+      assert.rejects(run(dir, name, labels), { code: 1, stderr: /quarantined/ });
+    const series = path.join(done, 'TV Library');
+    const movie = path.join(done, 'Movie Library');
+    for (const dir of [series, movie, path.join(done, 'games')]) await mkdir(dir, { recursive: true });
+    await writeFile(path.join(series, item), pe);
+    await run(series, item, '', transmissionHook.replace(/\.sh$/, '-added.sh'));
+    await access(path.join(series, item));
+    await rejected(series, item);
+    await assert.rejects(access(path.join(series, item)));
+    for (const [dir, name, content, labels] of [
+      [series, 'truncated', Buffer.from('MZ'), ''],
+      [series, 'episode.part', pe, ''],
+      [done, 'other', pe, 'Not Movie Library'],
+      [path.join(done, 'games'), 'installer', pe, 'Movie Library']
+    ] as const) {
+      await writeFile(path.join(dir, name), content);
+      await run(dir, name, labels);
+      assert.deepEqual(await readFile(path.join(dir, name)), content);
+    }
+    await writeFile(path.join(done, item), pe);
+    await rejected(done, item, 'games,Movie Library');
+    const pack = path.join(movie, 'Pack');
+    await mkdir(pack);
+    await writeFile(path.join(pack, 'Fake subtitle'), pe);
+    await writeFile(path.join(pack, 'Real media.mkv'), 'media');
+    await symlink(path.join(done, 'other'), path.join(pack, 'Outside.mkv'));
+    await rejected(movie, 'Pack');
+    assert.equal(await readFile(path.join(pack, 'Real media.mkv'), 'utf8'), 'media');
+    assert.deepEqual(await readFile(path.join(done, 'other')), pe);
+    await assert.rejects(run(movie, '../other'), { code: 1 });
+    const contained = await readdir(quarantine);
+    assert.equal(contained.length, 3);
+    assert.equal((await stat(quarantine)).mode & 0o777, 0o700);
+    for (const file of contained) assert.equal((await stat(path.join(quarantine, file))).mode & 0o777, 0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Transmission passes basic auth and session ID to loopback RPC without deleting data', async () => {
+  const requests: object[] = [];
+  const server = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = Buffer.concat(chunks).toString();
+    requests.push({ auth: request.headers.authorization, session: request.headers['x-transmission-session-id'], body });
+    response.writeHead(body ? 200 : 409, { 'X-Transmission-Session-Id': 'fixture-session' });
+    response.end('{}');
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const env = {
+      PATH: process.env.PATH,
+      TR_TORRENT_DIR: tmpdir(),
+      TR_TORRENT_NAME: 'Bad\\Name',
+      TR_TORRENT_ID: '42',
+      USER: 'fixture',
+      PASS: 'fixture:password',
+      STACKARR_TRANSMISSION_RPC_URL: `http://127.0.0.1:${address.port}/transmission/rpc`
+    };
+    await assert.rejects(execFile('sh', [transmissionHook], { env }), { code: 1 });
+    const auth = `Basic ${Buffer.from('fixture:fixture:password').toString('base64')}`;
+    assert.deepEqual(requests, [
+      { auth, session: undefined, body: '' },
+      {
+        auth,
+        session: 'fixture-session',
+        body: '{"method":"torrent-remove","arguments":{"ids":[42],"delete-local-data":false}}'
+      }
+    ]);
+    for (const overrides of [
+      { PASS: '' },
+      { STACKARR_TRANSMISSION_RPC_URL: env.STACKARR_TRANSMISSION_RPC_URL.replace('127.0.0.1', 'localhost') }
+    ]) {
+      await assert.rejects(execFile('sh', [transmissionHook], { env: { ...env, ...overrides } }), { code: 1 });
+    }
+    assert.equal(requests.length, 2);
+  } finally {
+    server.close();
+  }
 });
 
 test('Transmission unsafe hook rejects torrent names with Windows separators', async () => {

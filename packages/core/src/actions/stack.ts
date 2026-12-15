@@ -276,6 +276,7 @@ function normalizeCloudflareService(value: string) {
   const allowed = new Set([
     'stackarr',
     'pulsarr',
+    'fileflows',
     'tdarr',
     'maintainerr',
     'tracearr',

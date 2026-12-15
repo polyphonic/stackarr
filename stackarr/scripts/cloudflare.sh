@@ -259,6 +259,9 @@ cloudflare_service_url() {
         pulsarr|requests)
             printf 'http://127.0.0.1:%s\n' "${PULSARR_PORT:-3003}"
             ;;
+        fileflows)
+            printf 'http://127.0.0.1:%s\n' "${FILEFLOWS_WEB_PORT:-19200}"
+            ;;
         tdarr)
             printf 'http://127.0.0.1:%s\n' "${TDARR_WEB_PORT:-8265}"
             ;;
@@ -476,6 +479,7 @@ ingress = config.get("ingress") if isinstance(config, dict) else []
 ports = {
     str(os.environ.get("STACKARR_WEB_PORT") or "7777"): "stackarr",
     str(os.environ.get("PULSARR_PORT") or "3003"): "pulsarr",
+    str(os.environ.get("FILEFLOWS_WEB_PORT") or "19200"): "fileflows",
     str(os.environ.get("TDARR_WEB_PORT") or "8265"): "tdarr",
     str(os.environ.get("MAINTAINERR_PORT") or "6246"): "maintainerr",
     str(os.environ.get("TRACEARR_PORT") or "3000"): "tracearr",

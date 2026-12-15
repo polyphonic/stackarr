@@ -534,6 +534,7 @@ export function getConnectionSchemas(): StackarrConnectionSchema[] {
             'immich',
             'romm',
             'questarr',
+            'fileflows',
             'tdarr',
             'youtarr',
             'maintainerr',

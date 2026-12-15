@@ -15,6 +15,7 @@ import { readTasks } from '../tasks';
 import { listBackupsAction } from './backups';
 import { type DockerContainerOverview, getDockerContainerOverviewAction } from './containers';
 import { getDownloadQueueAction, getTransmissionSessionStatus } from './downloads';
+import { getFileFlowsStatusAction } from './fileflows';
 import { getMediaSearchReconciliationStatusAction } from './mediaReconciliation';
 import { getPlexLibrariesAction, getPlexServerStatusAction } from './plex';
 import { questarrRequest } from './questarr';
@@ -478,6 +479,7 @@ export const appHealthProbes = {
   bazarr: 'http',
   bookorbit: 'http',
   cleanuparr: 'login',
+  fileflows: 'availability',
   flaresolverr: 'http',
   frigate: 'login',
   homeassistant: 'login',
@@ -834,6 +836,18 @@ export async function checkAppHealth(service: string, displayName: string): Prom
       const result = await checkSpecialHealth(service, displayName, kind);
       loginCache.set(service, { fingerprint, expires: Date.now() + 60_000, result });
       return result;
+    }
+    if (service === 'fileflows') {
+      const ui = await checkSpecialHealth(service, displayName, kind);
+      if (ui.availability !== 'reachable') return ui;
+      if (!readEnv().FILEFLOWS_API_TOKEN?.trim()) return authCheck(service, displayName, 'notConfigured', 'reachable');
+      try {
+        await getFileFlowsStatusAction();
+        return authCheck(service, displayName, 'verified', 'reachable');
+      } catch (error) {
+        const message = error instanceof ServiceApiError ? error.message : 'FileFlows API probe failed.';
+        return authCheck(service, displayName, 'failed', 'reachable', message);
+      }
     }
     return checkSpecialHealth(service, displayName, kind);
   }

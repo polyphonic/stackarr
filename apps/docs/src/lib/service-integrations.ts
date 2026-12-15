@@ -57,6 +57,22 @@ const serviceIntegrationDefinitions = [
       'Stackarr can enable Lidarr alongside movies, TV, and books, then keep its links, credentials, download routing, backups, and companion music workflow settings in the same setup flow.'
   },
   {
+    slug: 'fileflows',
+    name: 'FileFlows',
+    logo: 'fileflows',
+    logoExtension: 'png',
+    category: 'Media processing',
+    role: 'Flow-based media processing and transcoding',
+    hero: 'FileFlows runs user-defined processing flows on selected movie and TV libraries.',
+    whatItDoes: [
+      'Processes files with configurable flow steps and an internal agent.',
+      'Works with movie and TV folders without scanning downloads by default.',
+      'Offers a licensed, signed API for optional status checks.'
+    ],
+    stackarr:
+      'Stackarr provides the container, private links, guarded library mounts, and backup coverage without creating or enabling any flows.'
+  },
+  {
     slug: 'tdarr',
     name: 'Tdarr',
     logo: 'tdarr',

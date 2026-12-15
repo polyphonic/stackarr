@@ -89,7 +89,16 @@ test('populated legacy archive cannot switch to empty independent state root', (
   }));
 
 test('every changed downloader, Arr and hook config bind rejects an empty destination', () => {
-  for (const service of ['transmission', 'qbittorrent', 'sonarr', 'sonarr4k', 'radarr', 'radarr4k', 'hooks']) {
+  for (const service of [
+    'transmission',
+    'qbittorrent',
+    'sonarr',
+    'sonarr4k',
+    'radarr',
+    'radarr4k',
+    'hooks',
+    'fileflows/data'
+  ]) {
     fixture(({ app, config, project, invoke }) => {
       populate(path.join(app, 'config', service, 'existing-state'));
       mkdirSync(path.join(config, service), { recursive: true });

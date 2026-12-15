@@ -219,6 +219,7 @@ update_managed_services() {
     "$ROOT_DIR/scripts/naming.sh" prestart || true
     # A scoped update must never prune services excluded by a stale profile
     # snapshot (including the controller that owns this task).
+    if [[ " ${PULLED_MANAGED_SERVICES[*]} " == *" fileflows "* ]]; then prepare_fileflows_mounts; fi
     stackarr_compose "${profile_args[@]}" up -d --no-deps "${PULLED_MANAGED_SERVICES[@]}"
     remove_database_init_sidecar
     remove_inactive_torrent_client_container

@@ -214,6 +214,7 @@ LITE_CONFIG_EXCLUDES=(
     "repair-*/"
     "repair-backups/"
     "restore-safety-*/"
+    "fileflows/common/"
     "recyclarr/resources/"
     "*.log"
     "logs.db*"
@@ -846,7 +847,7 @@ lite_config_path_excluded() {
     local rel="$1"
 
     case "$rel" in
-        MediaCover/*|*/MediaCover/*|Backups/*|*/Backups/*|backups/*|*/backups/*|backup/*|*/backup/*|addons/*|*/addons/*|Cache/*|*/Cache/*|Caches/*|*/Caches/*|cache/*|*/cache/*|Sentry/*|*/Sentry/*|Logs/*|*/Logs/*|logs/*|*/logs/*|log/*|*/log/*|UpdateLogs/*|*/UpdateLogs/*|blocklists/*|*/blocklists/*|repair-*/*|*/repair-*/*|repair-backups/*|*/repair-backups/*|restore-safety-*/*|*/restore-safety-*/*|recyclarr/resources/*|romm/redis/*|romm/resources/*|database/*|*/database/*|postgres/*|*/postgres/*|mysql/*|*/mysql/*|*.log|logs.db*|*/logs.db*|*.db.bak*|*/*.db.bak*|*.db-wal.bak*|*/*.db-wal.bak*|*.db-shm.bak*|*/*.db-shm.bak*|*.db-journal.bak*|*/*.db-journal.bak*|*.db.corrupt*|*/*.db.corrupt*|*.sqlite.bak*|*/*.sqlite.bak*|*.sqlite-wal.bak*|*/*.sqlite-wal.bak*|*.sqlite-shm.bak*|*/*.sqlite-shm.bak*|*.sqlite-journal.bak*|*/*.sqlite-journal.bak*|*.sqlite.corrupt*|*/*.sqlite.corrupt*|*.sqlite3.bak*|*/*.sqlite3.bak*|*.sqlite3-wal.bak*|*/*.sqlite3-wal.bak*|*.sqlite3-shm.bak*|*/*.sqlite3-shm.bak*|*.sqlite3-journal.bak*|*/*.sqlite3-journal.bak*|*.sqlite3.corrupt*|*/*.sqlite3.corrupt*)
+        MediaCover/*|*/MediaCover/*|Backups/*|*/Backups/*|backups/*|*/backups/*|backup/*|*/backup/*|addons/*|*/addons/*|Cache/*|*/Cache/*|Caches/*|*/Caches/*|cache/*|*/cache/*|Sentry/*|*/Sentry/*|Logs/*|*/Logs/*|logs/*|*/logs/*|log/*|*/log/*|UpdateLogs/*|*/UpdateLogs/*|blocklists/*|*/blocklists/*|repair-*/*|*/repair-*/*|repair-backups/*|*/repair-backups/*|restore-safety-*/*|*/restore-safety-*/*|fileflows/common/*|recyclarr/resources/*|romm/redis/*|romm/resources/*|database/*|*/database/*|postgres/*|*/postgres/*|mysql/*|*/mysql/*|*.log|logs.db*|*/logs.db*|*.db.bak*|*/*.db.bak*|*.db-wal.bak*|*/*.db-wal.bak*|*.db-shm.bak*|*/*.db-shm.bak*|*.db-journal.bak*|*/*.db-journal.bak*|*.db.corrupt*|*/*.db.corrupt*|*.sqlite.bak*|*/*.sqlite.bak*|*.sqlite-wal.bak*|*/*.sqlite-wal.bak*|*.sqlite-shm.bak*|*/*.sqlite-shm.bak*|*.sqlite-journal.bak*|*/*.sqlite-journal.bak*|*.sqlite.corrupt*|*/*.sqlite.corrupt*|*.sqlite3.bak*|*/*.sqlite3.bak*|*.sqlite3-wal.bak*|*/*.sqlite3-wal.bak*|*.sqlite3-shm.bak*|*/*.sqlite3-shm.bak*|*.sqlite3-journal.bak*|*/*.sqlite3-journal.bak*|*.sqlite3.corrupt*|*/*.sqlite3.corrupt*)
             return 0
             ;;
         *)
@@ -895,6 +896,9 @@ snapshot_tree_dbs() {
 
     find "$src_root" -type f \( -name '*.db' -o -name '*.sqlite' -o -name '*.sqlite3' \) 2>/dev/null | while read -r db; do
         rel="${db#$src_root/}"
+        if [[ "$src_root" == "$CONFIG_ROOT" ]]; then
+            case "$rel" in fileflows/common/*|fileflows/logs/*) continue ;; esac
+        fi
         if [[ "$PLEX_BACKUP_MODE_NORMALIZED" == "lite" && "$src_root" == "$CONFIG_ROOT" ]] && lite_config_path_excluded "$rel"; then
             continue
         fi
