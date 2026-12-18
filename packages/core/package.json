@@ -1,6 +1,6 @@
 {
   "name": "@stackarr/core",
-  "version": "0.3.0-alpha.31",
+  "version": "0.3.0-alpha.32",
   "devDependencies": {
     "@types/node": "^26.6.6",
     "@types/pg": "8.23.1",
