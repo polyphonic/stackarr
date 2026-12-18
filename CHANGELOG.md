@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.0-alpha.32](https://github.com/polyphonic/stackarr/compare/v0.3.0-alpha.31...v0.3.0-alpha.32) (2026-12-18)
+
+
+### Added
+
+* **storage:** watch mount events and harden Plex backups ([83a0bf8](https://github.com/polyphonic/stackarr/commit/83a0bf8bdb99013ed0bdd061543b8f287fdb2869))
+* **storage:** watch mount events and refresh capacity on demand ([2b1535c](https://github.com/polyphonic/stackarr/commit/2b1535cc8003f6ca59843d744ecb804b26056f40))
+
+
+### Fixed
+
+* **backup:** retry interrupted native Plex copies ([0fa212e](https://github.com/polyphonic/stackarr/commit/0fa212e00fffc96b2819701e7941cd57a0d2e818))
+
 ## [0.3.0-alpha.31](https://github.com/polyphonic/stackarr/compare/v0.3.0-alpha.30...v0.3.0-alpha.31) (2026-12-15)
 
 **Upgrading a guarded installation:** Refresh the host runtime and apply your selected configuration once before rebooting. This records the selected services for login recovery. Pulling only the controller image does not update the macOS login agent.
