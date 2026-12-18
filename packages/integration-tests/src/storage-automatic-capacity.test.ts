@@ -8,7 +8,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { readHostCapacityReport, validateCapacityReport } from '../../core/src/hostCapacityReport';
-import { configuredDiskUsages } from '../../core/src/metrics';
+import { configuredDiskUsages, refreshConfiguredDiskUsages } from '../../core/src/metrics';
 import { collectServiceStorage } from '../../core/src/serviceStorage';
 
 const require = createRequire(import.meta.url);
@@ -182,8 +182,13 @@ test('normal host exporter/responder/report handles unenrolled roots, native API
   const tick = setInterval(() => ticks++, 10);
   const responder = setInterval(() => installedControl.respond(file), 50);
   try {
+    const initial = await configuredDiskUsages(env);
+    assert(initial.every((row) => row.totalSpace === null));
     const start = performance.now();
+    const refresh = await refreshConfiguredDiskUsages(env);
+    assert.equal(refresh.status, 'refreshed');
     const rows = await configuredDiskUsages(env);
+    assert.deepEqual(rows, refresh.disks);
     assert(performance.now() - start < 8000);
     assert(ticks > 5, 'client event loop must remain live while host probes');
     for (const requested of dirs)

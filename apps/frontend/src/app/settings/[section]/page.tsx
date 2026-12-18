@@ -1,5 +1,6 @@
 import {
   omitHostManagedWarpConfig,
+  readConfiguredStorageCache,
   readEnv,
   readJsonPreset,
   readSettings,
@@ -11,6 +12,7 @@ import { PageBody, Toolbar } from '../../../components/AppFrame';
 import { CloudflareSyncPanel } from '../../../components/CloudflareSyncPanel';
 import { PostgresBackupSettings } from '../../../components/PostgresBackupSettings';
 import { SettingsEditor } from '../../../components/SettingsEditor';
+import { StorageCapacity } from '../../../components/StorageCapacity';
 import { StorageMove } from '../../../components/StorageMove';
 import { SubNav } from '../../../components/SubNav';
 import { Panel, Table } from '../../../components/ui';
@@ -45,6 +47,7 @@ export default async function SettingsSectionPage({ params }: { params: Promise<
   const safeEnv = omitHostManagedWarpConfig(redactEnv(env));
   const settings = readSettings();
   const title = titles[section] ?? 'Settings';
+  const storage = section === 'mediamanagement' ? await readConfiguredStorageCache(env) : null;
 
   return (
     <>
@@ -94,6 +97,13 @@ export default async function SettingsSectionPage({ params }: { params: Promise<
             description="Optional database-only backup to a dedicated PostgreSQL target"
           >
             <PostgresBackupSettings />
+          </Panel>
+        )}
+        {storage && (
+          <Panel title="Storage">
+            <div id="storage">
+              <StorageCapacity initialDisks={storage} browserAuth={settings.host.authenticationMethod === 'forms'} />
+            </div>
           </Panel>
         )}
         {section === 'mediamanagement' && (

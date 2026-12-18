@@ -52,7 +52,12 @@ export function DashboardOverview({ metrics }: { metrics: StackMetrics }) {
 }
 
 export function StorageOverview({ metrics }: { metrics: Pick<StackMetrics, 'disks'> }) {
-  const mounted = metrics.disks.filter((disk) => disk.mountPoint !== null);
+  const cached = metrics.disks.some((disk) => disk.storageStatus !== undefined);
+  const mounted = metrics.disks.filter((disk) =>
+    !cached ? disk.mountPoint !== null : disk.storageStatus === 'connected'
+  );
+  const offline = metrics.disks.filter((disk) => disk.storageStatus === 'disconnected').length;
+  const unverified = metrics.disks.filter((disk) => disk.storageStatus === 'unverified').length;
   const measurable = mounted.filter((disk) => disk.totalSpace !== null && disk.freeSpace !== null);
   const total = measurable.reduce((sum, disk) => sum + (disk.totalSpace ?? 0), 0);
   const free = measurable.reduce((sum, disk) => sum + (disk.freeSpace ?? 0), 0);
@@ -64,13 +69,22 @@ export function StorageOverview({ metrics }: { metrics: Pick<StackMetrics, 'disk
         <strong>Storage</strong>
         <span>
           {measurable.length > 0
-            ? `${formatBinaryBytes(free)} available of ${formatBinaryBytes(total)}`
+            ? `${formatBinaryBytes(free)} available of ${formatBinaryBytes(total)}${cached ? ' (cached)' : ''}`
             : 'Capacity unavailable'}{' '}
-          · {mounted.length} mounted drives
+          · {mounted.length} {cached ? 'connected' : 'mounted drives'}
+          {offline > 0 && ` · ${offline} disconnected`}
+          {unverified > 0 && ` · ${unverified} unverified`}
         </span>
       </summary>
       <p className={styles.storageNote}>
-        Filesystem free space on mounted drives; Finder may include reclaimable space in Available.
+        {cached ? (
+          <>
+            Totals use cached measurements for connected volumes.{' '}
+            <a href="/settings/mediamanagement#storage">Refresh capacity in Settings</a>.
+          </>
+        ) : (
+          'Filesystem free space on mounted drives; Finder may include reclaimable space in Available.'
+        )}
       </p>
       <div className={styles.storageSummary}>
         <div>
@@ -86,7 +100,7 @@ export function StorageOverview({ metrics }: { metrics: Pick<StackMetrics, 'disk
           <strong>{measurable.length > 0 ? formatBinaryBytes(free) : 'Unavailable'}</strong>
         </div>
         <div>
-          <span>Mounted drives</span>
+          <span>{cached ? 'Connected volumes' : 'Mounted drives'}</span>
           <strong>{mounted.length}</strong>
         </div>
       </div>

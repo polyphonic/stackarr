@@ -15,7 +15,8 @@ export type EnclosingMount = {
 export type CapacityReport = StorageDiscovery & {
   entries: Array<HostCapacity & { path: string; enclosingMount?: EnclosingMount }>;
 };
-const pending = new Map<string, Promise<CapacityReport | null>>();
+export type VerifiedCapacityReport = { digest: string; updatedAt: number; report: CapacityReport };
+const pending = new Map<string, Promise<VerifiedCapacityReport | null>>();
 const denied: CapacityStatus[] = [
   'not-enrolled',
   'missing',
@@ -115,14 +116,18 @@ export function validateCapacityReport(value: unknown): value is CapacityReport 
   return seen.size === paths.size;
 }
 
-export function readHostCapacityReport(policyFile: string, timeout = 8000): Promise<CapacityReport | null> {
+export async function readHostCapacityReport(policyFile: string, timeout = 8000): Promise<CapacityReport | null> {
+  return (await requestHostCapacityReport(policyFile, timeout))?.report ?? null;
+}
+
+export function requestHostCapacityReport(policyFile: string, timeout = 8000): Promise<VerifiedCapacityReport | null> {
   const existing = pending.get(policyFile);
   if (existing) return existing;
   const operation = readReport(policyFile, timeout).finally(() => pending.delete(policyFile));
   pending.set(policyFile, operation);
   return operation;
 }
-async function readReport(policyFile: string, timeout: number): Promise<CapacityReport | null> {
+async function readReport(policyFile: string, timeout: number): Promise<VerifiedCapacityReport | null> {
   let request = '',
     response = '';
   try {
@@ -143,19 +148,24 @@ async function readReport(policyFile: string, timeout: number): Promise<Capacity
         const stat = await fs.lstat(response);
         if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 512 * 1024) return null;
         const reply = JSON.parse(await fs.readFile(response, 'utf8'));
+        const replyAt: number = reply.at;
         if (
           reply.nonce !== nonce ||
           reply.digest !== hash ||
           reply.ready !== true ||
-          !Number.isFinite(reply.at) ||
-          reply.at < at ||
-          reply.at > Date.now() ||
-          Date.now() - reply.at > 10000 ||
+          !Number.isFinite(replyAt) ||
+          replyAt < at ||
+          replyAt > Date.now() ||
+          Date.now() - replyAt > 10000 ||
           digest(await fs.readFile(policyFile, 'utf8')) !== hash ||
           !validateCapacityReport(reply)
         )
           return null;
-        return { roots: reply.roots, issues: reply.issues, entries: reply.entries };
+        return {
+          digest: hash,
+          updatedAt: replyAt,
+          report: { roots: reply.roots, issues: reply.issues, entries: reply.entries }
+        };
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return null;
       }

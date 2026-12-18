@@ -4,6 +4,10 @@ title: Settings Storage
 
 # Settings Storage
 
+On installations with host storage protection, opening Storage displays cached capacity. **Refresh capacity** requests a fresh measurement from the host and may wake disks. A failed refresh leaves the previous measurement in place. The last measurement time describes capacity, not a guarantee that a drive is still connected.
+
+**Disconnected** means a monitored mount disappeared. **Unverified** means the monitor cannot confirm the volume, its report is stale, or the path is not monitored. Review the affected services and verify the original storage before explicitly restarting stopped applications. The dashboard does not grant storage access or start containers based on a cached reading.
+
 **Media Management** shows the host Media folder. In the shared layout, `Movies` and `TV Shows` are relative folders inside it. The container path `/data` is an internal mount, not a host folder. Existing installations without a shared layout retain their saved paths and mounts. Changing a field saves a path; it does not migrate existing files or convert the layout.
 
 Downloads may be a `Downloads` folder inside Media or a separately chosen host folder. If downloads and Media are on different filesystems, imports copy files rather than hardlinking. Review mounted paths and data before applying any storage changes. Music, archive, and backup paths remain separately configurable.

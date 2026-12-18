@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import type { StackarrEnv } from '../../core/src/env';
 import { readHostCapacity } from '../../core/src/hostCapacity';
-import { configuredDiskUsages } from '../../core/src/metrics';
+import { measureDiscoveredDiskUsages } from '../../core/src/metrics';
 import type { StorageAssociation } from '../../core/src/serviceStorage';
 
 // Only the kernel identity and df boundary is simulated. Real paths, symlinks,
@@ -101,7 +101,7 @@ test('configured report separates cloned UUID devices while deduping same-device
       reason: 'Fixture location'
     });
     const report = (indices: number[]) =>
-      configuredDiskUsages({} as StackarrEnv, undefined, async () => ({ roots: indices.map(root), issues: [] }));
+      measureDiscoveredDiskUsages({} as StackarrEnv, undefined, async () => ({ roots: indices.map(root), issues: [] }));
     for (const indices of [
       [0, 2],
       [2, 0]

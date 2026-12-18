@@ -11,7 +11,7 @@
   },
   "private": true,
   "scripts": {
-    "test": "pnpm --filter @stackarr/mcp build && NODE_OPTIONS=--disable-warning=ExperimentalWarning tsx --test src/*.test.ts && node --test scripts/test-backup-independent-guard.cjs scripts/test-restore-staging.cjs",
+    "test": "pnpm --filter @stackarr/mcp build && NODE_OPTIONS=--disable-warning=ExperimentalWarning tsx --test src/*.test.ts ../core/test/quietStorage.test.ts ../../apps/frontend/test/storageCapacity.test.mts && node --test scripts/test-backup-independent-guard.cjs scripts/test-restore-staging.cjs scripts/test-storage-containment.cjs ../../stackarr/scripts/storage-events.test.cjs && python3 -B ../../stackarr/scripts/storage-events-linux.test.py",
     "typecheck": "tsc --noEmit"
   },
   "type": "module"

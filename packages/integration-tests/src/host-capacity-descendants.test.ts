@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import type { StackarrEnv } from '../../core/src/env';
 import { readHostCapacity } from '../../core/src/hostCapacity';
-import { configuredDiskUsages } from '../../core/src/metrics';
+import { measureDiscoveredDiskUsages } from '../../core/src/metrics';
 import { composeProjectName } from '../../core/src/paths';
 import { discoverServiceStorage } from '../../core/src/serviceStorage';
 
@@ -98,7 +98,7 @@ test('real host bridge proves each enrolled descendant and rejects nested mount 
         STATE_ROOT: '/stackarr-state',
         TDARR_MEDIA_ROOT: path.join(root, 'films')
       } as StackarrEnv;
-      const disks = await configuredDiskUsages(env, undefined, (value) =>
+      const disks = await measureDiscoveredDiskUsages(env, undefined, (value) =>
         discoverServiceStorage(value, {
           services: () =>
             [

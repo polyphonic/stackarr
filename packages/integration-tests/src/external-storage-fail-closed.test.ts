@@ -113,7 +113,19 @@ test('running monitor retains exact containment scope after its policy disappear
       '#!/bin/sh\nprintf "%s\\n" "$*" >> "$FIXTURE_LOG"\nif [ "$1" = ps ]; then printf "fixture-a\\n"; fi\n',
       { mode: 0o700 }
     );
-    child = spawn(process.execPath, [script, 'watch', f.file], {
+    // Run the installed helper, including Darwin staging from a clean checkout.
+    const bin = execFileSync(
+      '/bin/bash',
+      ['-c', 'source "$1/lib/common.sh"; install_managed_host_runtime', 'bash', stackRoot],
+      {
+        env: { HOME: f.dir, PATH: process.env.PATH, TMPDIR: process.env.TMPDIR },
+        encoding: 'utf8',
+        timeout: 20000
+      }
+    ).trim();
+    assert(bin.startsWith(`${f.dir}/`));
+    const installed = path.resolve(path.dirname(bin), '../scripts/storage-control.cjs');
+    child = spawn(process.execPath, [installed, 'watch', f.file], {
       env: { ...process.env, STACKARR_STORAGE_DOCKER: docker, FIXTURE_LOG: log },
       stdio: 'ignore'
     });
