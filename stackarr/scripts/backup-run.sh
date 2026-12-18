@@ -804,7 +804,7 @@ rsync_copy_tree() {
     local src="$1"
     local dst="$2"
     shift 2
-    local error_file code attempt
+    local error_file code attempt interrupted=false
 
     error_file="$(mktemp)"
     for attempt in 1 2 3; do
@@ -816,6 +816,19 @@ rsync_copy_tree() {
                 return 0
             else
                 code=$?
+            fi
+            # A local openrsync peer can exit mid-stream. Retry only this
+            # diagnostic in isolation and require a clean copy after it.
+            if [[ "$code" -lt 128 ]] && LC_ALL=C awk '
+                !/^rsync\([0-9]+\): error: unexpected end of file$/ { bad=1 }
+                END { exit (bad || NR == 0) }
+            ' "$error_file"; then
+                interrupted=true
+                if [[ "$attempt" -lt 3 ]]; then
+                    warn "Plex copy stream interrupted (exit $code); retrying ($attempt/3)"
+                    sleep "$attempt"
+                    continue
+                fi
             fi
         elif rsync -a "$@" "$src" "$dst" 2>"$error_file"; then
             rm -f "$error_file"
@@ -838,7 +851,7 @@ rsync_copy_tree() {
 
     # Code 23 means a partial transfer, not merely vanished files. Only code
     # 24 with exclusively known transient diagnostics may be tolerated.
-    if [[ "$code" -eq 24 ]] && rsync_errors_are_transient "$error_file"; then
+    if [[ "$interrupted" == false && "$code" -eq 24 ]] && rsync_errors_are_transient "$error_file"; then
         warn "Backup copy skipped transient files under $src"
         rm -f "$error_file"
         return 0
