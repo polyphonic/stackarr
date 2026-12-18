@@ -20,17 +20,18 @@ export function json(data: unknown, init?: ResponseInit) {
   return NextResponse.json(data, init);
 }
 
-export function requireApiKey(request: NextRequest) {
+export function requireApiKey(request: NextRequest, { requireCredentials = false } = {}) {
   const env = readEnv();
   const settings = readSettingsSafe();
   const authenticationMethod = settings?.host.authenticationMethod ?? 'forms';
 
-  if (authenticationMethod === 'none') {
+  if (authenticationMethod === 'none' && !requireCredentials) {
     return null;
   }
 
   const expected = env.STACKARR_API_KEY?.trim();
-  const actual = request.headers.get('x-api-key') ?? request.nextUrl.searchParams.get('apikey');
+  const actual =
+    request.headers.get('x-api-key') ?? (requireCredentials ? null : request.nextUrl.searchParams.get('apikey'));
 
   if (expected && actual && secretEqual(actual, expected)) {
     return null;

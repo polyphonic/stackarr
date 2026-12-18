@@ -40,6 +40,18 @@
   color: var(--muted);
   overflow-wrap: anywhere;
 }
+.heading > [data-connection] {
+  font-weight: 600;
+}
+.heading > [data-connection="connected"] {
+  color: var(--success);
+}
+.heading > [data-connection="unverified"] {
+  color: var(--warning);
+}
+.heading > [data-connection="disconnected"] {
+  color: var(--danger);
+}
 .indicator {
   transition: transform 0.2s;
 }

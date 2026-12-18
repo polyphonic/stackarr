@@ -133,6 +133,12 @@ install_managed_host_runtime() (
 
     mkdir -p "$tmp_root"
     cp -R "$ROOT_DIR/." "$tmp_root/"
+    # Build before swapping the host runtime, never from the running watcher.
+    if [[ "$(uname -s)" == Darwin && -f "$tmp_root/scripts/storage-events-darwin.c" && ! -x "$tmp_root/scripts/storage-events-darwin" ]]; then
+        /usr/bin/xcode-select -p >/dev/null 2>&1 || fail 'The native storage listener requires Command Line Tools for staging'
+        /usr/bin/cc -std=c11 -D_DARWIN_C_SOURCE -O2 -Wall -Wextra -o "$tmp_root/scripts/storage-events-darwin" \
+            "$tmp_root/scripts/storage-events-darwin.c" || fail 'Cannot stage native storage listener'
+    fi
     # The host runtime is a portable code bundle, not a copy of the source
     # checkout's ignored installation state. Never carry a developer
     # .env/database/secret into app data: those stale files can become an

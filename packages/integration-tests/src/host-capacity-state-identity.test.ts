@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import type { StackarrEnv } from '../../core/src/env';
 import { readHostCapacity } from '../../core/src/hostCapacity';
-import { configuredDiskUsages, diskUsageKey } from '../../core/src/metrics';
+import { diskUsageKey, measureDiscoveredDiskUsages } from '../../core/src/metrics';
 import type { StorageAssociation } from '../../core/src/serviceStorage';
 
 const require = createRequire(import.meta.url);
@@ -87,7 +87,7 @@ for (const mode of ['portable', 'native macOS'] as const) {
         reason: target === library ? 'Library location' : 'State Root'
       });
       const report = (paths: string[]) =>
-        configuredDiskUsages({} as StackarrEnv, undefined, async () => ({ roots: paths.map(root), issues: [] }));
+        measureDiscoveredDiskUsages({} as StackarrEnv, undefined, async () => ({ roots: paths.map(root), issues: [] }));
       assert.equal((await report([state, plainChild])).length, 1, 'UUID-less control shares one mount');
       let key: string | undefined;
       for (const paths of [

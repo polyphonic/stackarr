@@ -66,6 +66,10 @@ if (require.main === module) {
     const docker = dockerExecutable();
     internalPaths([node, script, policy, path.dirname(policy), docker]);
     execFileSync(docker, ['version', '--format', '{{.Client.Version}}'], { stdio: 'pipe', timeout: 15000 });
+    execFileSync(node, [path.join(path.dirname(script), 'storage-watch.cjs'), '--preflight'], {
+      stdio: 'inherit',
+      timeout: 12000
+    });
     const text = render(process.platform, node, script, policy, logDir, docker);
     fs.mkdirSync(logDir, { recursive: true, mode: 0o700 });
     if (process.platform === 'darwin') {
@@ -87,7 +91,8 @@ if (require.main === module) {
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, 'stackarr-storage.service'), text, { mode: 0o600 });
       execFileSync('systemctl', ['--user', 'daemon-reload'], { stdio: 'pipe' });
-      execFileSync('systemctl', ['--user', 'enable', '--now', 'stackarr-storage.service'], { stdio: 'pipe' });
+      execFileSync('systemctl', ['--user', 'enable', 'stackarr-storage.service'], { stdio: 'pipe' });
+      execFileSync('systemctl', ['--user', 'restart', 'stackarr-storage.service'], { stdio: 'pipe' });
       execFileSync('systemctl', ['--user', 'is-active', 'stackarr-storage.service'], { stdio: 'pipe' });
     }
     console.log('Internal storage monitor installed. Run stackarr storage check before starting the stack.');

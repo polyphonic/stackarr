@@ -748,6 +748,48 @@ test('rsync partial transfer fails closed with its original status and diagnosti
   }
 });
 
+test('Plex retries an interrupted openrsync stream only on a clean subsequent copy', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'stackarr-plex-eof-'));
+  const source = await readFile(backupScript, 'utf8');
+  const functions = source.slice(
+    source.indexOf('rsync_errors_are_transient() {'),
+    source.indexOf('lite_config_path_excluded() {')
+  );
+  try {
+    const script = `set -Eeuo pipefail
+      warn() { :; }
+      sleep() { :; }
+      ${functions}
+      PLEX_CONFIG_PATH="$1"
+      count=0
+      rsync() {
+        count=$((count + 1))
+        [[ "$2" == --bwlimit=65536 && "$3" == --exclude && "$4" == 'Logs/' ]] || return 91
+        if [[ "$count" -gt 1 && "$scenario" == recover ]]; then return 0; fi
+        if [[ "$count" -gt 1 && "$scenario" == vanished ]]; then echo 'file has vanished: test' >&2; return 24; fi
+        echo 'rsync(82057): error: unexpected end of file' >&2
+        if [[ "$scenario" == mixed ]]; then echo 'Input/output error' >&2; fi
+        return 1
+      }
+      scenario="$2"
+      rc=0
+      rsync_copy_tree "$1/" "$1/dst/" --exclude Logs/ || rc=$?
+      echo "$rc:$count"`;
+    for (const [scenario, expected] of [
+      ['recover', '0:2'],
+      ['persist', '1:3'],
+      ['mixed', '1:1'],
+      ['vanished', '24:2']
+    ] as const) {
+      const { stdout, stderr } = await execFile('bash', ['-c', script, 'bash', root, scenario]);
+      assert.equal(stdout.trim(), expected);
+      if (scenario === 'persist' || scenario === 'mixed') assert.match(stderr, /unexpected end of file/);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('Plex critical copy retries transient ENOMEM but never accepts a persistent partial tree', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'stackarr-plex-partial-test-'));
   const source = await readFile(backupScript, 'utf8');

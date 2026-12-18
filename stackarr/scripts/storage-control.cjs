@@ -587,30 +587,15 @@ function createWatchGuard(
     }
   };
 }
-async function watch(file) {
-  const project = projectName(file); // Retain containment scope after policy/marker loss.
-  const tick = createWatchGuard(project, { check: () => checkHost(file) });
-  let nextCapacityReconciliation = 0;
-  for (;;) {
-    tick(); // No automatic restart after a disconnect or interrupted migration.
-    try {
-      respond(file);
-      if (!capacityWorker && Date.now() >= nextCapacityReconciliation) {
-        startCapacityWorker(file, '--reconcile');
-        nextCapacityReconciliation = Date.now() + 60000;
-      }
-    } catch (error) {
-      console.error(`Storage responder unavailable: ${hostFailureReason(error)}.`);
-    }
-    try {
-      require('./storage-move.cjs').consume(file);
-    } catch {
-      console.error('Storage relocation request unavailable.');
-    }
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-  }
+function watch(file, adapters) {
+  return require('./storage-watch.cjs').watch(file, adapters);
 }
 module.exports = {
+  watch,
+  atomic,
+  digest,
+  unsafeHostFailure,
+  stopNamedProject,
   projectName,
   checkHost,
   checkGuest,

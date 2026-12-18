@@ -9,10 +9,16 @@ export { diskUsageKey } from './diskUsageIdentity';
 
 import { readEnv, type StackarrEnv } from './env';
 import { type CapacityStatus, readHostCapacity } from './hostCapacity';
-import { type EnclosingMount, readHostCapacityReport } from './hostCapacityReport';
+import type { CapacityReport, EnclosingMount } from './hostCapacityReport';
 import { composeProjectName, repoRoot } from './paths';
 import { discoverServiceStorage, type StorageAssociation, type StorageDiscovery } from './serviceStorage';
 import { getServices, serviceDisplayName } from './services';
+import {
+  readStorageSnapshot,
+  refreshStorageCapacity,
+  type StorageConnectionStatus,
+  storagePolicyFile
+} from './storageSnapshot';
 import { readTasks } from './tasks';
 
 type FilesystemUsage = {
@@ -56,6 +62,9 @@ export type StackMetrics = {
     totalSpace: number | null;
     usedPercent: number | null;
     status?: CapacityStatus;
+    storageStatus?: StorageConnectionStatus;
+    capacityUpdatedAt?: number;
+    impactedServices?: string[];
     volumeId?: string;
     enclosingMount?: EnclosingMount;
     associations?: Array<StorageAssociation & { status: CapacityStatus; displayName?: string }>;
@@ -269,71 +278,35 @@ export function groupDiskUsages(disks: DiskUsage[]) {
   return [...byVolume.values()].sort((a, b) => volumeRank(a) - volumeRank(b) || a.path.localeCompare(b.path));
 }
 
-// Keep agent and API disk reports on the same host-aware probe and configured roots.
+// All configured metrics surfaces, including MCP, share the cache-only enrolled path.
 export async function configuredDiskUsages(
   env: StackarrEnv,
   probe: typeof diskUsages = diskUsages,
   discover: (env: StackarrEnv) => Promise<StorageDiscovery> = discoverServiceStorage
-) {
-  const policyFile =
-    process.env.STACKARR_STORAGE_POLICY ?? (env.STATE_ROOT && path.join(env.STATE_ROOT, 'storage-policy.json'));
-  if (probe === diskUsages && discover === discoverServiceStorage && policyFile) {
-    const report = await readHostCapacityReport(policyFile);
-    if (report) {
-      return groupDiskUsages(
-        report.entries.map((entry) => {
-          const v = entry.usage;
-          const display = v?.mountPoint ?? externalVolumeRoot(entry.path) ?? entry.path;
-          return {
-            label: volumeLabel(display),
-            path: display,
-            paths: [entry.path],
-            filesystem: v?.filesystem ?? null,
-            mountPoint: v?.mountPoint ?? null,
-            volumeId: v?.volumeId,
-            enclosingMount: entry.status === 'missing' ? entry.enclosingMount : undefined,
-            freeSpace: v ? v.availableKilobytes * 1024 : null,
-            totalSpace: v ? v.totalKilobytes * 1024 : null,
-            usedPercent: v?.usedPercent ?? null,
-            status: entry.status,
-            associations: report.roots
-              .filter((root) => root.path === entry.path)
-              .map((root) => ({ ...root, displayName: serviceDisplayName(root.service), status: entry.status })),
-            discoveryIssues: report.issues
-          };
-        })
-      );
-    }
-    // A new controller with a missing/old responder remains honest and bounded.
-    // Never fall back to the old serialized bridge or guest/native df here.
-    const discovered = await discover(env);
-    return groupDiskUsages(
-      [...new Set(discovered.roots.map((root) => root.path))].map((requested) => ({
-        label: requested,
-        path: requested,
-        paths: [requested],
-        filesystem: null,
-        mountPoint: null,
-        freeSpace: null,
-        totalSpace: null,
-        usedPercent: null,
-        status: 'probe-unavailable' as const,
-        associations: discovered.roots
-          .filter((root) => root.path === requested)
-          .map((root) => ({
-            ...root,
-            displayName: serviceDisplayName(root.service),
-            status: 'probe-unavailable' as const
-          })),
-        discoveryIssues: [...discovered.issues, { service: 'host', status: 'capacity-report-unavailable' }]
-      }))
-    );
-  }
+): Promise<DiskUsage[]> {
+  const cached = await readConfiguredStorageCache(env);
+  if (cached) return cached;
+  return measureDiscoveredDiskUsages(env, probe, discover);
+}
+
+// Explicit measurement seam for non-enrolled discovery and host-bridge diagnostics.
+// Dashboard, MCP and other passive callers must use configuredDiskUsages above.
+export async function measureDiscoveredDiskUsages(
+  env: StackarrEnv,
+  probe: typeof diskUsages = diskUsages,
+  discover: (env: StackarrEnv) => Promise<StorageDiscovery>
+): Promise<DiskUsage[]> {
   const { roots, issues } = await discover(env);
+  // A normal controller without a host policy has no host capacity proof. Preserve its previous
+  // unavailable report rather than introducing native df, guest df, or per-path bridge lookups.
+  const withoutHostProof = probe === diskUsages && discover === discoverServiceStorage && Boolean(env.STATE_ROOT);
+  const discoveryIssues = withoutHostProof
+    ? [...issues, { service: 'host', status: 'capacity-report-unavailable' }]
+    : issues;
   // Attach exact-path outcomes before any grouping. A display label is not
   // evidence that two unavailable paths belong to the same backing volume.
   const disks = [...new Set(roots.map((root) => root.path))].flatMap((requested) =>
-    probe([requested]).map((disk) => ({
+    (withoutHostProof ? [capacityUnavailable(requested, [requested])] : probe([requested])).map((disk) => ({
       ...disk,
       associations: roots
         .filter((root) => root.path === requested)
@@ -342,10 +315,98 @@ export async function configuredDiskUsages(
           displayName: serviceDisplayName(root.service),
           status: disk.status ?? (disk.totalSpace === null ? ('probe-unavailable' as const) : ('available' as const))
         })),
-      discoveryIssues: issues
+      discoveryIssues
     }))
   );
   return groupDiskUsages(disks);
+}
+
+export async function readConfiguredStorageCache(env: StackarrEnv): Promise<DiskUsage[] | null> {
+  const policy = await storagePolicyFile(env);
+  return policy ? cachedDiskUsages(env, policy) : null;
+}
+
+export async function refreshConfiguredDiskUsages(env: StackarrEnv) {
+  const policy = await storagePolicyFile(env);
+  if (!policy) return { status: 'not-enrolled' as const, disks: [] };
+  const refreshed = await refreshStorageCapacity(policy);
+  return {
+    status: refreshed ? ('refreshed' as const) : ('unavailable' as const),
+    disks: await cachedDiskUsages(env, policy)
+  };
+}
+
+function reportDisks(report: CapacityReport): DiskUsage[] {
+  return groupDiskUsages(
+    report.entries.map((entry) => {
+      const usage = entry.usage;
+      const display = usage?.mountPoint ?? externalVolumeRoot(entry.path) ?? entry.path;
+      return {
+        label: volumeLabel(display),
+        path: display,
+        paths: [entry.path],
+        filesystem: usage?.filesystem ?? null,
+        mountPoint: usage?.mountPoint ?? null,
+        volumeId: usage?.volumeId,
+        enclosingMount: entry.enclosingMount,
+        freeSpace: usage ? usage.availableKilobytes * 1024 : null,
+        totalSpace: usage ? usage.totalKilobytes * 1024 : null,
+        usedPercent: usage?.usedPercent ?? null,
+        status: entry.status,
+        associations: report.roots
+          .filter((root) => root.path === entry.path)
+          .map((root) => ({ ...root, displayName: serviceDisplayName(root.service), status: entry.status })),
+        discoveryIssues: report.issues
+      };
+    })
+  );
+}
+
+function capacityUnavailable(display: string, paths: string[]): DiskUsage {
+  return {
+    label: volumeLabel(display),
+    path: display,
+    paths,
+    filesystem: null,
+    mountPoint: null,
+    freeSpace: null,
+    totalSpace: null,
+    usedPercent: null,
+    status: 'probe-unavailable'
+  };
+}
+
+async function cachedDiskUsages(env: StackarrEnv, policyFile: string): Promise<DiskUsage[]> {
+  const { status, capacity } = await readStorageSnapshot(policyFile);
+  const disks = capacity ? reportDisks(capacity.report) : [];
+  const volumes = new Map((status?.volumes ?? []).map((v) => [v.mountPoint, v]));
+  const matched = new Set<string>();
+  const result = disks.map((disk) => {
+    // Never assign a capacity measurement to a different backing mount based on an alias or label.
+    const volume = disk.mountPoint ? volumes.get(disk.mountPoint) : volumes.get(disk.path);
+    if (volume) matched.add(volume.mountPoint);
+    const storageStatus = volume?.status ?? 'unverified';
+    return {
+      ...disk,
+      paths: [...new Set([...disk.paths, ...(volume?.paths ?? [])])],
+      storageStatus,
+      capacityUpdatedAt: capacity?.updatedAt,
+      impactedServices:
+        storageStatus === 'connected'
+          ? []
+          : [...new Set([...(volume?.services ?? []), ...(disk.associations ?? []).map((root) => root.service)])]
+    };
+  });
+  const statusOnly: DiskUsage[] = [...volumes.values()]
+    .filter((v) => !matched.has(v.mountPoint))
+    .map((v) => ({
+      ...capacityUnavailable(v.mountPoint, v.paths),
+      storageStatus: v.status,
+      impactedServices: v.status === 'connected' ? [] : v.services
+    }));
+  if (result.length || statusOnly.length) return [...result, ...statusOnly];
+  const fallback = env.CONFIG_ROOT ?? path.dirname(policyFile);
+  return [{ ...capacityUnavailable(fallback, [fallback]), storageStatus: status?.status ?? 'unverified' }];
 }
 
 function diskUsage(diskPath: string): StackMetrics['disks'][number] {

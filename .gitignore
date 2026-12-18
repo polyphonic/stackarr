@@ -30,6 +30,7 @@ stackarr/config/*.secret
 stackarr/state/
 stackarr/agregarr-placeholder-guard.cjs
 stackarr/scripts/storage-discovery.cjs
+stackarr/scripts/storage-events-darwin
 tmp/
 
 # Historical encrypted environment key custody (not deployed)
