@@ -532,7 +532,8 @@ function hostFailureReason(error) {
   else if (/df did not return/.test(message)) reason = 'df-mount';
   else if (/unsupported application-state filesystem/.test(message)) reason = 'unsupported-filesystem';
   else if (/path does not belong to reported mount/.test(message)) reason = 'mount-mismatch';
-  else if (['ENOENT', 'EACCES', 'EPERM', 'ETIMEDOUT'].includes(error?.code)) reason = `io-${error.code.toLowerCase()}`;
+  else if (['ENOENT', 'EACCES', 'EPERM', 'ETIMEDOUT', 'EIO'].includes(error?.code))
+    reason = `io-${error.code.toLowerCase()}`;
   const index = error?.storageRootIndex;
   return Number.isSafeInteger(index) && index >= 0 && index < 10000 ? `${reason} root-index=${index}` : reason;
 }
@@ -541,7 +542,7 @@ function hostFailureReason(error) {
 // unless a pinned identity mismatch or an explicit unsafe condition is proved.
 const TRANSIENT_GRACE_MS = 30000;
 function unsafeHostFailure(error) {
-  if (error?.storageFailureKind === 'unsafe') return true;
+  if (error?.storageFailureKind === 'unsafe' || error?.code === 'EIO') return true;
   const message = String(error?.message || '');
   return /storage root symlink retargeted|volume is read-only|unsupported application-state filesystem|path does not belong to reported mount|migration|enrollment|Storage policy is unavailable|invalid storage policy|Invalid enrollment marker|Invalid Compose project/.test(
     message
@@ -572,12 +573,13 @@ function createWatchGuard(
       if (firstFailure === null) firstFailure = now();
       if (reason !== lastFailure) log(`Storage host check unavailable: ${reason}.`);
       lastFailure = reason;
-      if (!unsafeHostFailure(error) && now() - firstFailure < graceMs) return 'grace';
+      const limit = typeof graceMs === 'function' ? graceMs() : graceMs;
+      if (!unsafeHostFailure(error) && now() - firstFailure < limit) return 'grace';
       if (stopped) return 'stopped';
       try {
         const count = stop(project);
         log(
-          `Storage ${unsafeHostFailure(error) ? 'unsafe' : `unavailable for ${graceMs}ms`}: stopped ${count} managed containers (${reason}). Reconnect, check, then run stackarr up.`
+          `Storage ${unsafeHostFailure(error) ? 'unsafe' : `unavailable for ${limit}ms`}: stopped ${count} managed containers (${reason}). Reconnect, check, then run stackarr up.`
         );
         stopped = true;
       } catch {

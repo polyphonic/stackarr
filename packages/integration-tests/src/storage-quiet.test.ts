@@ -27,7 +27,7 @@ const root = (mountPoint: string) => ({
   uuid: mountPoint,
   filesystem: 'apfs'
 });
-function fixture(t: import('node:test').TestContext) {
+function fixture(t: import('node:test').TestContext, simulateProof = false) {
   const dir = mkdtempSync(path.join(tmpdir(), 'quiet-storage-'));
   const file = path.join(dir, 'storage-policy.json');
   const bridge = control.bridgeDir(file);
@@ -49,7 +49,15 @@ function fixture(t: import('node:test').TestContext) {
   }));
   const callbacks = { onReady: () => {}, onChange: () => {}, onError: () => {} };
   let time = Date.now();
+  let requests = 0;
   const watcher = control.watch(file, {
+    checkProof: simulateProof
+      ? () => {
+          requests++;
+          const error = faults.get('/media');
+          if (error) throw Object.assign(error, { storageRootIndex: 0 });
+        }
+      : undefined,
     subscribe: (handlers: typeof callbacks) => {
       Object.assign(callbacks, handlers);
       return () => {};
@@ -80,6 +88,7 @@ function fixture(t: import('node:test').TestContext) {
     file,
     callbacks,
     watcher,
+    requests: () => requests,
     mounts,
     stops,
     faults,
@@ -203,4 +212,100 @@ test('repeated listener failures do not reset the safety grace or trigger disk c
   assert.equal(f.status().status, 'unverified');
   assert.equal(f.probes.length, 3);
   assert.deepEqual(f.stops, [['all']]);
+});
+
+function timeout() {
+  return Object.assign(new Error('identity probe timed out'), { code: 'ETIMEDOUT' });
+}
+
+async function deniedRequest(f: ReturnType<typeof fixture>) {
+  const request = control.checkGuest(f.file, { attempts: 1, timeout: 1000 });
+  f.watcher.pulse();
+  await assert.rejects(request, /denied/);
+}
+
+test('same mounted disk: defer requests, back off per mount and recover without a stop or remount', async (t) => {
+  const f = fixture(t, true);
+  f.callbacks.onReady();
+  f.faults.set('/media', timeout());
+  await deniedRequest(f);
+  assert.equal(f.status().volumes[0].busy, true);
+  assert.equal(f.status().status, 'unverified');
+  await deniedRequest(f);
+  assert.equal(f.requests(), 1);
+  assert.equal(f.probes.length, 3);
+  for (const delay of [5000, 10000, 20000, 30000]) {
+    const before: number = f.probes.length;
+    f.advance(delay - 1);
+    assert.equal(f.probes.length, before);
+    f.advance(1);
+    assert.equal(f.probes.length, before + 1);
+    assert.equal(f.probes.at(-1), '/media');
+  }
+  f.faults.clear();
+  f.advance(30000);
+  assert.equal(f.status().status, 'connected');
+  const accepted = control.checkGuest(f.file, { attempts: 1, timeout: 1000 });
+  f.watcher.pulse();
+  await accepted;
+  assert.equal(f.requests(), 2);
+  f.advance(180000);
+  assert.equal(f.probes.length, 8);
+  assert.deepEqual(f.stops, []);
+});
+
+test('a sustained timeout stops only affected writers at the deadline and rearms without a mount event', async (t) => {
+  const f = fixture(t, true);
+  f.callbacks.onReady();
+  f.faults.set('/media', timeout());
+  await deniedRequest(f);
+  f.advance(119999);
+  assert.deepEqual(f.stops, []);
+  f.advance(1);
+  assert.deepEqual(f.stops, [['/media']]);
+  assert.deepEqual(f.status().volumes[0].services, ['consumer']);
+  f.advance(30000);
+  f.faults.clear();
+  f.advance(30000);
+  assert.equal(f.status().status, 'connected');
+  f.mounts.shift();
+  f.callbacks.onChange();
+  assert.deepEqual(f.stops, [['/media'], ['/media']]);
+});
+
+test('startup and device changes never inherit the busy allowance, and retries eventually go quiet', (t) => {
+  const f = fixture(t, true);
+  f.faults.set('/media', timeout());
+  f.callbacks.onReady();
+  f.advance(30000);
+  assert.deepEqual(f.stops, [['/media']]);
+  f.advance(1200000);
+  const count = f.probes.length;
+  f.advance(300000);
+  assert.equal(f.probes.length, count);
+  f.faults.clear();
+  f.callbacks.onReady();
+  f.faults.set('/media', timeout());
+  f.mounts[0].device = 'replacement';
+  f.callbacks.onChange();
+  f.advance(30000);
+  assert.deepEqual(f.stops, [['/media'], ['/media']]);
+});
+
+test('a read-only change interrupts backoff immediately', async (t) => {
+  const f = fixture(t, true);
+  f.callbacks.onReady();
+  f.faults.set('/media', timeout());
+  await deniedRequest(f);
+  f.mounts[0].readOnly = true;
+  f.callbacks.onChange();
+  assert.deepEqual(f.stops, [['/media']]);
+});
+
+test('hard I/O errors are not busy timeouts', async (t) => {
+  const f = fixture(t, true);
+  f.callbacks.onReady();
+  f.faults.set('/media', Object.assign(new Error('disk I/O failure'), { code: 'EIO' }));
+  await deniedRequest(f);
+  assert.deepEqual(f.stops, [['/media']]);
 });
