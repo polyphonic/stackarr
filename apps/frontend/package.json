@@ -7,7 +7,7 @@
     "next": "^16.4.5",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "victory": "^38.0.0"
+    "victory": "^38.2.1"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "4.3.4",
