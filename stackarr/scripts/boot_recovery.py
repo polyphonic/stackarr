@@ -245,7 +245,19 @@ class Host:
         command('node', str(SCRIPTS / 'storage-control.cjs'), 'boot-check', str(self.policy), self.project)
 
     def inventory(self):
-        require(self.managed_services() == (self.services, self.catalog), 'managed service set changed during recovery')
+        expected = (self.services, self.catalog)
+        if self.managed_services() != expected:
+            # A concurrent legacy renderer can briefly publish bootstrap profiles.
+            # Never adopt a different selection, retry a start, or ignore bad input.
+            print('Login inventory changed; waiting for the original selection', file=sys.stderr, flush=True)
+            for delay in (1, 2, 4, 4, 4):
+                time.sleep(delay)
+                if self.managed_services() == expected:
+                    self.proof()
+                    if self.managed_services() == expected:
+                        break
+            else:
+                raise Hold('managed service set changed during recovery')
         ids = command('docker', 'ps', '-aq', '--no-trunc', '--filter',
                       'label=com.docker.compose.project=' + self.project).split()
         require(ids and all(re.fullmatch('[a-f0-9]{64}', cid) for cid in ids), 'no existing project')

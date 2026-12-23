@@ -273,6 +273,12 @@ case "$cmd" in
                     exit $?
                 fi
 
+                # An installed host may ship only the controller transport. Do
+                # not invoke a missing bundle or attempt to start the stack.
+                if [[ ! -f "$mcp_entrypoint" ]]; then
+                    printf '%s\n' 'Stackarr controller unavailable. Retry MCP after startup.' >&2
+                    exit 75
+                fi
                 exec node "$mcp_entrypoint" "$sub" "$@"
                 ;;
             config)
