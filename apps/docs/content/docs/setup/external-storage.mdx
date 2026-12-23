@@ -22,6 +22,10 @@ On macOS, the installed login agent checks the current managed Compose project a
 
 When upgrading an older guarded installation, refresh the host runtime and apply your selected configuration once before rebooting. This writes the selected services into the generated storage override. If that inventory is missing, login refuses to guess which profiles to start.
 
+MCP discovery reads the existing Compose project without rewriting the selected apps. If the controller is still starting and there is no local MCP bundle, reconnect after startup. If a configuration change reports that maintenance is busy, retry it after recovery finishes.
+
+If the list of selected apps changes during recovery, Stackarr waits up to 15 seconds for the original selection to return, then checks storage again. It will not adopt a different selection mid-recovery. If the change persists, review the selected apps and apply the intended configuration before trying again.
+
 Recovery requires multiple interrupted containers from the same boot. An exit with code 143 also needs matching OrbStack shutdown evidence. Stackarr checks the storage monitor, service ownership, dependencies and privacy gateway before starting the affected containers. It leaves manual stops alone. If the project changes during recovery or a required dependency is unavailable, inspect the startup log rather than forcing Docker restarts.
 
 The host monitor subscribes to mount changes before checking enrolled storage. It checks identity at startup, after relevant changes and on guarded requests, not on an idle disk timer. The monitor still checks its internal request mailbox and enrollment state. Active jobs, including backups, can still access their storage. An image update alone does not replace the installed host monitor. Refresh the matching host runtime as part of the upgrade.

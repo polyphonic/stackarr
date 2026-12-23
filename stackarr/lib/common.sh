@@ -434,8 +434,8 @@ load_postgres_runtime_config() {
         load_postgres_runtime_config_in_container
         return $?
     fi
-    # The Compose exec helpers prepare generated files. Login must not render
-    # anything, and the enrolled database may itself need recovery first.
+    # Login cannot rely on controller exec: the database and controller may
+    # themselves need recovery. Read the host endpoint without starting either.
     if [[ "${STACKARR_RUN_SOURCE:-}" == startup ]]; then
         local attempt=1 attempts=1
         unset STACKARR_BOOT_DATABASE_READY
@@ -1401,7 +1401,34 @@ load_env() {
     fi
 }
 
+# Serialize publications with guarded login. Keep the lock on the shell's
+# open file description, including nested renders, not on a short-lived probe.
+# Do not re-exec load_env: callers may be applying unsaved profile changes.
+compose_publish() {
+    stackarr_storage_guard
+    if [[ -z "${STACKARR_STORAGE_POLICY:-}" ]] || maintenance_lock_owned; then
+        "$@"
+        return $?
+    fi
+    (
+        [[ "${STATE_ROOT:-}" == /* && -d "$STATE_ROOT" && ! -L "$STATE_ROOT/maintenance.lock" ]] ||
+            fail 'Invalid maintenance lock directory'
+        local previous_umask
+        previous_umask="$(umask)"
+        umask 077
+        exec 9>>"$STATE_ROOT/maintenance.lock" || fail 'Cannot open maintenance lock'
+        umask "$previous_umask"
+        export STACKARR_MAINTENANCE_LOCK_FD=9
+        maintenance_lock_owned || fail 'Stackarr maintenance busy or lock invalid; Compose not published'
+        "$@"
+    )
+}
+
 write_compose_env_file() {
+    compose_publish write_compose_env_locked "$@"
+}
+
+write_compose_env_locked() {
     local env_file="${STACKARR_COMPOSE_ENV_FILE:-$(stackarr_compose_project_dir)/.env}"
 
     command -v python3 >/dev/null 2>&1 || {
@@ -1409,7 +1436,7 @@ write_compose_env_file() {
         return 0
     }
 
-    prepare_compose_runtime_file
+    prepare_compose_runtime_file || return 1
     ensure_dir "$(dirname "$env_file")"
 
     python3 - "$env_file" <<'PY'
@@ -2534,7 +2561,10 @@ NODE
 }
 
 prepare_compose_runtime_file() {
-    stackarr_storage_guard
+    compose_publish prepare_compose_locked
+}
+
+prepare_compose_locked() {
     stackarr_verify_torrent_archive_root
     local source_file="$ROOT_DIR/docker-compose.yml"
     local agregarr_guard_source="$ROOT_DIR/scripts/agregarr-placeholder-guard.cjs"
@@ -2546,19 +2576,19 @@ prepare_compose_runtime_file() {
 
     [[ -f "$source_file" ]] || fail "Missing compose file: $source_file"
     [[ -f "$agregarr_guard_source" ]] || fail "Missing Agregarr placeholder guard: $agregarr_guard_source"
-    ensure_dir "$project_dir"
+    ensure_dir "$project_dir" || return 1
 
     if [[ "$compose_file" != "$source_file" ]]; then
-        cp "$source_file" "$compose_file"
+        cp "$source_file" "$compose_file" || return 1
     fi
     if [[ "$agregarr_guard_target" != "$agregarr_guard_source" ]]; then
-        cp "$agregarr_guard_source" "$agregarr_guard_target"
+        cp "$agregarr_guard_source" "$agregarr_guard_target" || return 1
     fi
-    chmod 0644 "$agregarr_guard_target"
+    chmod 0644 "$agregarr_guard_target" || return 1
     if [[ "${MEDIA_PATH_LAYOUT:-legacy}" == shared ]]; then
         node "$ROOT_DIR/scripts/media-paths.cjs" compose "$compose_file" || fail 'Cannot generate media mounts'
     fi
-    prepare_storage_compose_override "$project_dir" "$compose_file"
+    prepare_storage_compose_override "$project_dir" "$compose_file" || return 1
     if [[ "${POSTGRES_DEPLOYMENT_MODE:-managed}" != managed || "${REDIS_DEPLOYMENT_MODE:-managed}" != managed || "${YOUTARR_DATABASE_DEPLOYMENT_MODE:-managed}" != managed ]]; then
         local rendered endpoint_override="$project_dir/database-endpoints-override.yml"
         rendered="$(docker compose --project-name "${COMPOSE_PROJECT_NAME:-stackarr}" --project-directory "$project_dir" -f "$compose_file" --profile '*' config --format json)" || fail 'Cannot render managed database topology'
@@ -2566,8 +2596,8 @@ prepare_compose_runtime_file() {
             rm -f "$endpoint_override.tmp.$$"
             fail 'Cannot generate external endpoint topology'
         fi
-        chmod 600 "$endpoint_override.tmp.$$"
-        mv "$endpoint_override.tmp.$$" "$endpoint_override"
+        chmod 600 "$endpoint_override.tmp.$$" || return 1
+        mv "$endpoint_override.tmp.$$" "$endpoint_override" || return 1
     fi
 }
 
@@ -2637,12 +2667,34 @@ migrate_legacy_image_volumes() {
     migrate_legacy_image_volume romm /romm romm-root
 }
 
+# Queries (including bootstrap exec and MCP discovery) consume the installed
+# project. Publishing a bootstrap render here can change login membership
+# before the authoritative database settings have even been read.
+compose_uses_existing_project() {
+    while (( $# )); do
+        case "$1" in
+            --profile|-f|--file) (( $# >= 2 )) || return 1; shift 2 ;;
+            --profile=*|--file=*) shift ;;
+            ps|exec|logs|config|images|top|port|stats|events) return 0 ;;
+            *) return 1 ;;
+        esac
+    done
+    return 1
+}
+
 stackarr_compose() {
     local project_dir compose_file argument migrate_volumes=false check_mounts=false
     local storage_args=()
 
     configure_docker_environment
+    local existing=false
+    if compose_uses_existing_project "$@"; then
+        existing=true
+        stackarr_storage_guard
+        stackarr_verify_torrent_archive_root
+    fi
     for argument in "$@"; do
+        [[ "$existing" == false ]] || break
         if [[ "$argument" == up || "$argument" == create ]]; then
             migrate_volumes=true
             check_mounts=true
@@ -2659,7 +2711,7 @@ stackarr_compose() {
             node "$ROOT_DIR/scripts/media-paths.cjs" activate-new || fail 'Media path migration is required before applying mounts'
         fi
     fi
-    prepare_compose_runtime_file
+    if [[ "$existing" == false ]]; then prepare_compose_runtime_file || return 1; fi
     project_dir="$(stackarr_compose_project_dir)"
     compose_file="$(stackarr_compose_file)"
     if [[ -n "${STACKARR_STORAGE_POLICY:-}" ]]; then
@@ -2724,6 +2776,7 @@ stackarr_compose() {
 
     local controller_wrapper=() seen_up=false
     for argument in "$@"; do
+        [[ "$existing" == false ]] || break
         [[ "$argument" != up ]] || seen_up=true
     done
     if [[ "$seen_up" == true && "${!#}" == stackarr ]]; then

@@ -20,6 +20,162 @@ def row(name, **changes):
                           500, 1066, '', 'sample_default', '', '', {}, ())._replace(**changes)
 
 
+class ComposeAtLogin(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.project = self.root / 'compose'
+        self.project.mkdir()
+        self.model = self.project / 'docker-compose.yml'
+        self.model.write_text('services: {}\n')
+        self.override = self.project / 'storage-override.json'
+        self.override.write_text(json.dumps({'services': {'stackarr': {'restart': 'no'}},
+                                             'x-stackarr-login-services': ['stackarr']}))
+        self.lock = (self.root / 'maintenance.lock').open('a+')
+        self.addCleanup(self.lock.close)
+        boot.fcntl.flock(self.lock, boot.fcntl.LOCK_EX | boot.fcntl.LOCK_NB)
+
+    def compose(self, script):
+        # Exercise the production wrapper, not Docker or real disks. The parent
+        # holds the same kernel lock as login while an unrelated client connects.
+        fixture = r"""
+source "$1/lib/common.sh"
+stackarr_storage_guard() { [[ -f "$STACKARR_STORAGE_POLICY" ]] || exit 91; }
+stackarr_verify_torrent_archive_root() { :; }
+prepare_storage_compose_override() { printf 'changed' > "$1/storage-override.json"; }
+configure_docker_environment() { :; }
+migrate_legacy_image_volumes() { exit 92; }
+docker() {
+    [[ $1 == compose && "$*" == *"$STATE_ROOT/compose/storage-override.json"* ]] || exit 93
+    case " $* " in
+        *' ps '*) echo stackarr ;;
+        *' exec -T stackarr node packages/mcp/dist/index.js serve '*) cat ;;
+        *' exec -T stackarr sh '*) return 1 ;;
+        *' logs '*|*' config '*) echo existing ;;
+        *' pull '*) echo unexpected-docker; return 0 ;;
+        *) exit 94 ;;
+    esac
+}
+"""
+        policy = self.root / 'storage-policy.json'
+        policy.touch()
+        return subprocess.run(['bash', '-c', fixture + script, 'fixture', str(boot.SCRIPTS.parent)],
+                              env=dict(PATH=os.environ['PATH'], HOME=str(self.root), STATE_ROOT=str(self.root),
+                                       STACKARR_STORAGE_POLICY=str(policy), STACKARR_DATABASE_URL='fixture'),
+                              input='stdio-probe\n', capture_output=True, text=True, timeout=12)
+
+    def test_transient_login_render_must_return_to_the_original_selection(self):
+        canonical = self.override.read_text()
+        changed = json.dumps({'services': {'stackarr': {'restart': 'no'}, 'extra': {'restart': 'no'}},
+                              'x-stackarr-login-services': ['extra']})
+        policy = self.root / 'storage-policy.json'
+        policy.touch()
+        env = dict(STATE_ROOT=str(self.root), STACKARR_COMPOSE_PROJECT_DIR=str(self.project),
+                   STACKARR_STORAGE_POLICY=str(policy), STACKARR_MAINTENANCE_LOCK_FD=str(self.lock.fileno()))
+        cid = 'a' * 64
+        record = json.dumps([cid, 'running', 0, False, '2024-01-01T00:00:00Z', '0001-01-01T00:00:00Z',
+                             'no', 'sample_default', [], {}, 'sample', 'stackarr', 'False', str(self.project),
+                             'd' * 64, '', '', ''])
+        with patch.dict(os.environ, env), patch.object(boot, 'command') as command, \
+                patch.object(boot.time, 'sleep') as wait:
+            host = boot.Host('sample')
+            self.override.write_text(changed)
+            wait.side_effect = lambda _: self.override.write_text(canonical)
+            command.side_effect = ['', cid, record]
+            self.assertEqual(host.inventory()['stackarr'].cid, cid)
+            self.assertEqual([c.args[0] for c in command.call_args_list], ['node', 'docker', 'docker'])
+            self.assertIn('boot-check', command.call_args_list[0].args)
+            command.reset_mock()
+            wait.reset_mock()
+            wait.side_effect = None
+            self.override.write_text(changed)
+            with self.assertRaisesRegex(boot.Hold, 'managed service set changed'):
+                host.inventory()
+            self.assertTrue(0 < wait.call_count <= 8)
+            command.assert_not_called()
+            wait.reset_mock()
+            self.override.write_text('{}')
+            with self.assertRaises((KeyError, boot.Hold)):
+                host.inventory()
+            wait.assert_not_called()
+            command.assert_not_called()
+
+    def test_login_excludes_publishers_but_nested_owner_can_render(self):
+        before = self.override.read_bytes()
+        for script in ('prepare_compose_runtime_file', 'write_compose_env_file',
+                       'stackarr_compose --profile stackarr up -d stackarr',
+                       'if stackarr_compose pull; then exit 0; else exit $?; fi'):
+            with self.subTest(script=script):
+                result = self.compose(script)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('maintenance', result.stderr.lower())
+                self.assertEqual(self.override.read_bytes(), before)
+                self.assertEqual(self.model.read_text(), 'services: {}\n')
+                self.assertFalse((self.project / '.env').exists())
+        boot.fcntl.flock(self.lock, boot.fcntl.LOCK_UN)
+        result = self.compose('write_compose_env_file')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.override.read_text(), 'changed')
+        self.assertTrue((self.project / '.env').is_file())
+        self.assertTrue((self.project / 'agregarr-placeholder-guard.cjs').is_file())
+        boot.fcntl.flock(self.lock, boot.fcntl.LOCK_EX | boot.fcntl.LOCK_NB)
+
+    @unittest.skipIf(Path('/.dockerenv').exists() or Path('/run/.containerenv').exists(), 'host CLI only')
+    def test_host_mcp_while_controller_is_stopped(self):
+        # Exercise the installed CLI branch with no host bundle, no real Docker
+        # and a held login lock. A failed discovery must not even try to render.
+        install = self.root / 'host-runtime'
+        (install / 'bin').mkdir(parents=True)
+        (install / 'lib').mkdir()
+        cli = install / 'bin' / 'stackarr'
+        cli.write_bytes((boot.SCRIPTS.parent / 'bin' / 'stackarr').read_bytes())
+        (install / 'lib' / 'common.sh').write_text(r"""
+source "$FIXTURE/lib/common.sh"
+ROOT_DIR="$HOME/host-runtime"
+REPO_ROOT="$ROOT_DIR"
+load_env() { load_postgres_runtime_config_through_app || :; }
+ensure_docker_runtime() { :; }
+configure_docker_environment() { :; }
+stackarr_storage_guard() { :; }
+stackarr_verify_torrent_archive_root() { :; }
+prepare_compose_runtime_file() { touch "$HOME/render"; exit 90; }
+node() { exit 91; }
+docker() {
+    case " $* " in
+        *' exec -T stackarr sh '*) echo bootstrap >> "$HOME/calls"; return 1 ;;
+        *' ps --services --status running '*) echo discovery >> "$HOME/calls"; return 0 ;;
+        *) exit 92 ;;
+    esac
+}
+""")
+        env = dict(PATH=os.environ['PATH'], HOME=str(self.root), STATE_ROOT=str(self.root),
+                   STACKARR_STORAGE_POLICY=str(self.root / 'storage-policy.json'),
+                   STACKARR_DATABASE_URL='fixture', FIXTURE=str(boot.SCRIPTS.parent))
+        result = subprocess.run(['bash', str(cli), 'mcp', 'serve'], env=env, input='probe\n',
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual((self.root / 'calls').read_text().splitlines(), ['bootstrap', 'discovery'])
+        self.assertFalse((self.root / 'render').exists())
+        self.assertEqual(result.stdout, '')
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertIn('controller', result.stderr)
+
+    def test_mcp_during_login_never_republishes_compose(self):
+        original = {p: (p.stat().st_ino, p.read_bytes()) for p in self.project.iterdir()}
+        result = self.compose('''
+load_postgres_runtime_config_through_app </dev/null && exit 95
+stackarr_compose ps --services --status running </dev/null
+stackarr_compose --profile stackarr logs stackarr </dev/null
+stackarr_compose --profile '*' config --services </dev/null
+stackarr_compose exec -T stackarr node packages/mcp/dist/index.js serve
+''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ['stackarr', 'existing', 'existing', 'stdio-probe'])
+        self.assertEqual(sorted(self.project.iterdir()), sorted(original))
+        for path, snapshot in original.items():
+            self.assertEqual((path.stat().st_ino, path.read_bytes()), snapshot, path.name)
+
+
 class Recovery(unittest.TestCase):
     def setUp(self):
         self.rows = {name: row(name) for name in ('database', 'sonarr', 'radarr', 'pulsarr')}
