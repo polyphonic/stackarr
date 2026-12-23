@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.0-alpha.33](https://github.com/polyphonic/stackarr/compare/v0.3.0-alpha.32...v0.3.0-alpha.33) (2026-12-23)
+
+
+### Fixed
+
+* **startup:** isolate MCP discovery and recover from busy mounts ([257da79](https://github.com/polyphonic/stackarr/commit/257da796fa2072a716fef5f8d6253057219e5518))
+* **startup:** keep controller discovery read-only during recovery ([38ac353](https://github.com/polyphonic/stackarr/commit/38ac353f20baaccb2240f25e5947f6759d3acf71))
+* **storage:** distinguish busy mounts from unsafe storage ([e554bb5](https://github.com/polyphonic/stackarr/commit/e554bb55e65a2f78f5030f3441521d1176ed11b5))
+* **storage:** integrate bounded busy-mount recovery with guarded login ([a4b0938](https://github.com/polyphonic/stackarr/commit/a4b093836e00dd2e45f2ae246abb28cb35d744e5))
+
 ## [0.3.0-alpha.32](https://github.com/polyphonic/stackarr/compare/v0.3.0-alpha.31...v0.3.0-alpha.32) (2026-12-18)
 
 ### Added
